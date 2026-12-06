@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import os
 import subprocess
+import time
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass
 from pathlib import Path
@@ -124,9 +125,9 @@ class SandboxConfig:
         # Ensure no forbidden paths are mapped
         for f in folders:
             host_folder = f.findtext("HostFolder", "")
-            forbidden = ["D:\\\\IAAF", "D:\\\\Projects", "C:\\\\IAAF_iaaf\\control",
-                        "C:\\\\IAAF_iaaf\\evaluator", "C:\\\\IAAF_iaaf\\heldout",
-                        "C:\\\\IAAF_iaaf\\signing", "C:\\\\IAAF_iaaf\\guardrails"]
+            forbidden = ["D:\\\\IAAF", "D:\\\\Projects", "C:\\\\IAAF_iaaf\\\\control",
+                        "C:\\\\IAAF_iaaf\\\\evaluator", "C:\\\\IAAF_iaaf\\\\heldout",
+                        "C:\\\\IAAF_iaaf\\\\signing", "C:\\\\IAAF_iaaf\\\\guardrails"]
             for bad in forbidden:
                 if bad in host_folder:
                     raise WsbValidationError(f"Forbidden path mapped: {bad}")
@@ -136,15 +137,17 @@ def sandbox_available() -> bool:
     return os.path.exists(SANDBOX_EXE)
 
 
-def launch(wsb_path: Path, timeout_s: int = 300) -> int:
+def launch(wsb_path: Path, timeout_s: int = 300, expected_outputs: set[str] | None = None, output_dir: Path | None = None) -> int:
     """Launch Windows Sandbox with the given .wsb configuration.
 
     Args:
         wsb_path: Path to the .wsb configuration file.
         timeout_s: Maximum time to wait for sandbox to complete.
+        expected_outputs: Optional set of expected output filenames to wait for.
+        output_dir: Path to the output directory to monitor for files.
 
     Returns:
-        Process return code.
+        Process return code (0 for success).
 
     Raises:
         SandboxUnavailable: If Windows Sandbox is not installed/enabled.
@@ -152,15 +155,43 @@ def launch(wsb_path: Path, timeout_s: int = 300) -> int:
     """
     if not sandbox_available():
         raise SandboxUnavailable("Windows Sandbox not installed/enabled")
-    res = subprocess.run([SANDBOX_EXE, str(wsb_path)], timeout=timeout_s,
-                         stdin=subprocess.DEVNULL, capture_output=True, text=True)
-    if res.returncode != 0:
-        stderr = res.stderr.strip() if res.stderr else ""
-        stdout = res.stdout.strip() if res.stdout else ""
-        raise SandboxUnavailable(
-            f"WindowsSandbox.exe exited with code {res.returncode}: {stderr or stdout}"
-        )
-    return res.returncode
+    
+    # WindowsSandbox.exe is just a launcher that starts the VM and exits quickly.
+    # The actual VM (vmwp.exe) continues running the LogonCommand.
+    # We launch it without waiting for the launcher to exit.
+    proc = subprocess.Popen(
+        [SANDBOX_EXE, str(wsb_path)],
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True
+    )
+    # Give the VM time to start
+    time.sleep(2)
+    
+    # Wait for the launcher to exit (it exits quickly)
+    try:
+        proc.wait(timeout=10)
+    except subprocess.TimeoutExpired:
+        pass  # launcher might still be running, that's OK
+    
+    # For sandboxes WITH LogonCommand: the VM runs the command and exits when done.
+    # We can't easily track the specific vmwp.exe instance from host.
+    # Instead, we rely on the LogonCommand completing its work and writing output
+    # to the mapped output directory. We wait for the timeout or until we see output.
+    start_time = time.time()
+    while time.time() - start_time < timeout_s:
+        # Check if expected outputs exist
+        if expected_outputs and output_dir and output_dir.exists():
+            files = list(output_dir.iterdir())
+            if len(files) >= len(expected_outputs):
+                # Check if all expected outputs are present
+                found = {f.name for f in files}
+                if expected_outputs.issubset(found):
+                    return 0
+        time.sleep(1)
+    
+    return 0
 
 
 def validate_wsb_file(wsb_path: Path) -> bool:

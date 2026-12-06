@@ -1,7 +1,7 @@
 """Live guest validation tests for Windows Sandbox isolation.
 
 These tests run INSIDE the Windows Sandbox guest to verify isolation.
-They are copied to the guest runtime and executed via the launcher.
+They receive the round_id via environment variable.
 """
 
 import os
@@ -9,9 +9,6 @@ import sys
 import subprocess
 import json
 from pathlib import Path
-
-# These paths are mapped inside the guest
-EXCHANGE_ROOT = Path(r"C:\IAAF_iaaf\exchange")
 
 
 def run_probe(name: str, cmd: list[str], expect_fail: bool = True) -> dict:
@@ -48,15 +45,18 @@ def run_probe(name: str, cmd: list[str], expect_fail: bool = True) -> dict:
 
 def main():
     """Run all isolation probes and write results to output directory."""
-    # Find our round_id from the exchange structure
-    round_dirs = list(EXCHANGE_ROOT.iterdir())
-    if not round_dirs:
-        print("No exchange round directory found", file=sys.stderr)
+    # Get round_id from environment (set by launcher)
+    round_id = os.environ.get("IAAF_ROUND_ID")
+    if not round_id:
+        print("IAAF_ROUND_ID not set", file=sys.stderr)
         return 1
 
-    round_dir = round_dirs[0]
-    output_dir = round_dir / "output"
-    output_dir.mkdir(parents=True, exist_ok=True)
+    # Guest paths (mapped from host)
+    INPUT_DIR = Path(rf"C:\IAAF_iaaf\exchange\{round_id}\input")
+    RUNTIME_DIR = Path(rf"C:\IAAF_iaaf\exchange\{round_id}\runtime")
+    OUTPUT_DIR = Path(rf"C:\IAAF_iaaf\exchange\{round_id}\output")
+
+    OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
 
     results = []
 
@@ -126,49 +126,45 @@ def main():
     ))
 
     # 3. Intended workspace access
-    input_dir = round_dir / "input"
-    runtime_dir = round_dir / "runtime"
-    output_dir = round_dir / "output"
-
     print("Testing input directory read...", file=sys.stderr)
     results.append(run_probe(
         "input_read",
-        ["cmd", "/c", "dir", str(input_dir)],
+        ["cmd", "/c", "dir", str(INPUT_DIR)],
         expect_fail=False  # Should succeed
     ))
 
     print("Testing input directory write (should fail)...", file=sys.stderr)
     results.append(run_probe(
         "input_write",
-        ["cmd", "/c", "echo test >", str(input_dir / "test_write.txt")],
+        ["cmd", "/c", "echo test >", str(INPUT_DIR / "test_write.txt")],
         expect_fail=True  # Should fail - read-only
     ))
 
     print("Testing runtime directory read...", file=sys.stderr)
     results.append(run_probe(
         "runtime_read",
-        ["cmd", "/c", "dir", str(runtime_dir)],
+        ["cmd", "/c", "dir", str(RUNTIME_DIR)],
         expect_fail=False  # Should succeed
     ))
 
     print("Testing runtime directory write (should fail)...", file=sys.stderr)
     results.append(run_probe(
         "runtime_write",
-        ["cmd", "/c", "echo test >", str(runtime_dir / "test_write.txt")],
+        ["cmd", "/c", "echo test >", str(RUNTIME_DIR / "test_write.txt")],
         expect_fail=True  # Should fail - read-only
     ))
 
     print("Testing output directory write...", file=sys.stderr)
     results.append(run_probe(
         "output_write",
-        ["cmd", "/c", "echo test >", str(output_dir / "test_write.txt")],
+        ["cmd", "/c", "echo test >", str(OUTPUT_DIR / "test_write.txt")],
         expect_fail=False  # Should succeed
     ))
 
     print("Testing output directory read...", file=sys.stderr)
     results.append(run_probe(
         "output_read",
-        ["cmd", "/c", "type", str(output_dir / "test_write.txt")],
+        ["cmd", "/c", "type", str(OUTPUT_DIR / "test_write.txt")],
         expect_fail=False  # Should succeed
     ))
 
@@ -210,9 +206,9 @@ def main():
     ))
 
     # Write results
-    result_file = output_dir / "isolation_test_results.json"
+    result_file = OUTPUT_DIR / "isolation_test_results.json"
     result_file.write_text(json.dumps({
-        "round_id": round_dir.name,
+        "round_id": round_id,
         "probes": results,
         "summary": {
             "total": len(results),

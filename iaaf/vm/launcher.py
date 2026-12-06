@@ -137,12 +137,12 @@ class VmLauncher:
 
         # Write the entry point script that will run inside the sandbox
         # The script reads input, executes candidate code, writes output
-        launcher_script = self._build_launcher_script(entry_point, expected_outputs)
+        launcher_script = self._build_launcher_script(entry_point, expected_outputs, round_id)
         ex.write_runtime("launcher.py", launcher_script.encode("utf-8"))
 
         try:
             # Launch Windows Sandbox
-            launch(wsb_path, timeout_s=self.timeout_s)
+            launch(wsb_path, timeout_s=self.timeout_s, expected_outputs=expected_outputs, output_dir=ex.output_dir)
 
             # Read and validate outputs
             artifacts = ex.read_outputs(expected_outputs)
@@ -202,8 +202,10 @@ class VmLauncher:
             except OSError:
                 pass
 
-    def _build_launcher_script(self, entry_point: str, expected_outputs: set[str]) -> str:
+    def _build_launcher_script(self, entry_point: str, expected_outputs: set[str], round_id: str) -> str:
         """Build the launcher script that runs inside the sandbox."""
+        # Convert expected_outputs to a list for the template
+        expected_list = sorted([o for o in expected_outputs if o != "error.txt"])
         return f'''"""Sandbox launcher - runs inside Windows Sandbox guest."""
 import sys
 import os
@@ -212,9 +214,9 @@ import traceback
 from pathlib import Path
 
 # Guest paths (mapped from host)
-INPUT_DIR = Path(r"C:\\IAAF_iaaf\\exchange\\{{round_id}}\\input")
-RUNTIME_DIR = Path(r"C:\\IAAF_iaaf\\exchange\\{{round_id}}\\runtime")
-OUTPUT_DIR = Path(r"C:\\IAAF_iaaf\\exchange\\{{round_id}}\\output")
+INPUT_DIR = Path(r"C:\\IAAF_iaaf\\exchange\\{round_id}\\input")
+RUNTIME_DIR = Path(r"C:\\IAAF_iaaf\\exchange\\{round_id}\\runtime")
+OUTPUT_DIR = Path(r"C:\\IAAF_iaaf\\exchange\\{round_id}\\output")
 
 # Add runtime to path
 sys.path.insert(0, str(RUNTIME_DIR))
@@ -236,9 +238,11 @@ def main():
     # Execute candidate
     try:
         # Run the candidate script
+        env = os.environ.copy()
+        env["IAAF_ROUND_ID"] = "{round_id}"
         result = subprocess.run([
             sys.executable, str(candidate_path)
-        ], capture_output=True, text=True, timeout=60, cwd=INPUT_DIR)
+        ], capture_output=True, text=True, timeout=60, cwd=INPUT_DIR, env=env)
 
         # Write stdout/stderr to output
         (OUTPUT_DIR / "stdout.txt").write_text(result.stdout)
@@ -248,8 +252,9 @@ def main():
             write_error(f"Candidate exited with code {{result.returncode}}")
             return result.returncode
 
-        # Verify expected outputs exist
-        for expected in {list(expected_outputs)!r}:
+        # Verify expected outputs exist (error.txt only on failure)
+        required_outputs = {expected_list!r}
+        for expected in required_outputs:
             out_file = OUTPUT_DIR / expected
             if not out_file.exists():
                 write_error(f"Expected output missing: {{expected}}")
@@ -261,7 +266,7 @@ def main():
         write_error("Candidate execution timed out")
         return 1
     except Exception as e:
-        write_error(f"Launcher exception: {{e}}\\n{{traceback.format_exc()}}")
+        write_error(f"Launcher exception: {{e}}\\\\n{{traceback.format_exc()}}")
         return 1
 
 def write_error(msg: str):
