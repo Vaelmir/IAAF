@@ -3,6 +3,12 @@
 The candidate VM may write ONLY the disposable exchange dir. Every returned
 file is untrusted: validate name, type (no reparse/symlink/junction), size,
 unexpected files, and hash. Never copy into trusted deployment directly.
+
+Three-directory structure:
+  <exchange_root>/<round_id>/
+    input/    - Read-only candidate input snapshot (mapped read-only)
+    runtime/  - Read-only Python runtime + IAAF package (mapped read-only)
+    output/   - Read/write for candidate artifacts (mapped read-write)
 """
 
 from __future__ import annotations
@@ -10,7 +16,8 @@ from __future__ import annotations
 import hashlib
 import os
 import re
-from dataclasses import dataclass, field
+import shutil
+from dataclasses import dataclass
 from pathlib import Path
 
 SAFE_NAME = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
@@ -22,6 +29,7 @@ class ExchangeError(RuntimeError):
 
 @dataclass
 class Exchange:
+    """Manages a per-experiment exchange directory with three subdirectories."""
     root: Path
     round_id: str
     max_file_bytes: int = 1_000_000
@@ -29,17 +37,33 @@ class Exchange:
 
     def __post_init__(self):
         self.root = Path(self.root)
-        self.dir = self.root / self.round_id
-        self.dir.mkdir(parents=True, exist_ok=True)
+        self.base = self.root / self.round_id
+        self.input_dir = self.base / "input"
+        self.runtime_dir = self.base / "runtime"
+        self.output_dir = self.base / "output"
+        # Create all three directories
+        self.input_dir.mkdir(parents=True, exist_ok=True)
+        self.runtime_dir.mkdir(parents=True, exist_ok=True)
+        self.output_dir.mkdir(parents=True, exist_ok=True)
 
     def write_input(self, name: str, data: bytes) -> Path:
+        """Write a file to the input directory (read-only in guest)."""
         if not SAFE_NAME.match(name):
             raise ExchangeError(f"bad input name: {name}")
-        p = self.dir / name
+        p = self.input_dir / name
+        p.write_bytes(data)
+        return p
+
+    def write_runtime(self, name: str, data: bytes) -> Path:
+        """Write a file to the runtime directory (read-only in guest)."""
+        if not SAFE_NAME.match(name):
+            raise ExchangeError(f"bad runtime name: {name}")
+        p = self.runtime_dir / name
         p.write_bytes(data)
         return p
 
     def _is_reparse(self, p: Path) -> bool:
+        """Check if path is a symlink, junction, or reparse point."""
         try:
             st = os.lstat(p)
         except OSError:
@@ -49,9 +73,20 @@ class Exchange:
         return bool(getattr(st, "st_reparse_tag", 0))
 
     def read_outputs(self, expected: set[str]) -> dict[str, bytes]:
-        if not self.dir.exists():
+        """Read and validate all files from the output directory.
+
+        Args:
+            expected: Set of expected output filenames.
+
+        Returns:
+            Dict mapping filename to file contents.
+
+        Raises:
+            ExchangeError: If validation fails.
+        """
+        if not self.output_dir.exists():
             raise ExchangeError("exchange missing")
-        entries = list(self.dir.iterdir())
+        entries = list(self.output_dir.iterdir())
         if len(entries) > self.max_files:
             raise ExchangeError("too many files")
         out: dict[str, bytes] = {}
@@ -68,6 +103,21 @@ class Exchange:
                 raise ExchangeError(f"too_large: {p.name}")
             out[p.name] = p.read_bytes()
         return out
+
+    def verify_hashes(self, expected_hashes: dict[str, str]) -> None:
+        """Verify SHA-256 hashes of output files against expected values."""
+        for name, expected_hash in expected_hashes.items():
+            p = self.output_dir / name
+            if not p.exists():
+                raise ExchangeError(f"missing file for hash verification: {name}")
+            actual = self.digest(p.read_bytes())
+            if actual != expected_hash:
+                raise ExchangeError(f"hash mismatch for {name}: expected {expected_hash}, got {actual}")
+
+    def cleanup(self) -> None:
+        """Remove the entire exchange directory for this round."""
+        if self.base.exists():
+            shutil.rmtree(self.base, ignore_errors=False)
 
     @staticmethod
     def digest(data: bytes) -> str:
