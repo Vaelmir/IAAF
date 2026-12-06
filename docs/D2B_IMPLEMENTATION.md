@@ -46,3 +46,8 @@ Ran as `iaaf-exp` against D: (exFAT):
 
 ## Preserved
 D2-A disclosures; atomic Git CAS; external-anchor fail-closed; mock-vs-real labels.
+## Phase 3.11.6 - provider isolation enforced; native isolation unverified
+- iaaf-control (model-provider identity): control code ACL = RX -> read ALLOWED, write DENIED; work write ALLOWED. Provider cannot modify trusted code.
+- sc sdset service DACL denies iaaf-exp SERVICE_STOP/CHANGE/DELETE (verified error 5).
+- UNVERIFIED native sources: scripts/supervisor_service.cs (proper ServiceBase + restricted SID), scripts/appcontainer_launcher.cs (AppContainer scoped to work). Not compiled/tested.
+- OPEN: service host not running (1053), AppContainer not enforced, D: exFAT still readable by iaaf-exp, network/injection/hardlink tests pending. D2-B NOT established.
