@@ -75,5 +75,36 @@ class TestDiscovery(unittest.TestCase):
         self.assertEqual(rc, 0)
 
 
+class TestClaudeAdapterMechanics(unittest.TestCase):
+    """Validates adapter mechanics with a STUB (not real model execution)."""
+
+    def _stub(self):
+        d = tempfile.mkdtemp()
+        p = Path(d, "claude_stub.py")
+        p.write_text(
+            "import sys\n"
+            "data=sys.stdin.read()\n"
+            "extra=' '.join(sys.argv[1:])\n"
+            "print('STUB:'+data.strip()+'|'+extra)\n"
+        )
+        return str(p)
+
+    def test_stub_run_and_cap_and_session(self):
+        from iaaf.providers.claude import ClaudeAdapter, ClaudeSpec
+        stub = self._stub()
+        class Stub(ClaudeAdapter):
+            def _probe(self): return True
+            def _argv(self, session):
+                a = [sys.executable, stub]
+                if session and session.get("session_id"):
+                    a += ["--resume", str(session["session_id"])]
+                return a
+        a = Stub(ClaudeSpec(timeout_s=30, max_output_bytes=10))
+        res = a.run("hello", {}, session={"session_id": "sid1"})
+        self.assertTrue(res.output.startswith("STUB:hello"))
+        self.assertLessEqual(len(res.output), 10)  # capped
+        self.assertFalse(a.is_mock)
+
+
 if __name__ == "__main__":
     unittest.main()

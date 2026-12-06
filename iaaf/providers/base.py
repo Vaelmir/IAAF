@@ -18,6 +18,12 @@ def get_provider(name: str, registry: dict | None = None) -> ModelAdapter:
         raise ProviderUnavailable(f"provider '{name}' probe failed")
     if name == "mock":
         return MockProvider()
+    if name == "claude":
+        from iaaf.providers.claude import ClaudeAdapter
+        adapter = ClaudeAdapter()
+        if adapter.available():
+            return adapter
+        raise ProviderUnavailable("provider 'claude' is not available")
     # No real provider adapters are implemented/available -> fail closed.
     raise ProviderUnavailable(
         f"provider '{name}' is not available; only 'mock' and configured command providers are supported")
