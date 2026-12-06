@@ -345,7 +345,7 @@ class Orchestrator:
         try:
             if mode == AnchorMode.MOCK:
                 cp = self.anchor.submit(events)
-                receipt = sign_receipt(b"mock-anchor-seed-0000000000000000",
+                receipt = sign_receipt(bytes(range(32)),
                                        cp.anchor_id, cp.seq, cp.hash, cp.prev_hash,
                                        is_mock=True, key_id="mock")
             else:  # EXTERNAL_REQUIRED

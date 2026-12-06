@@ -6,3 +6,11 @@ D2-A local experimental mode: artifact integrity + provisional verification only
 
 __version__ = "0.1.0"
 D2_MODE = "D2-A"
+
+try:
+    import cryptography as _c
+    CRYPTO_BACKEND = "cryptography"
+    CRYPTO_VERSION = _c.__version__
+except Exception:  # pragma: no cover
+    CRYPTO_BACKEND = "unavailable"
+    CRYPTO_VERSION = ""
