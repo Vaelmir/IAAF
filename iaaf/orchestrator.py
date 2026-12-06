@@ -76,6 +76,7 @@ class Config:
     anchor_mode: int = 0
     anchor: object = None
     receipts_path: Optional[Path] = None
+    instruct: bool = True
 
     def __post_init__(self):
         self.repo = Path(self.repo)
@@ -113,8 +114,9 @@ class Orchestrator:
         self.simplicity = SimplicityPolicy(min_meaningful=cfg.delta_min)
         self.provider = get_provider(cfg.provider_name, build_adapters(cfg.provider_configs))
         self.mutator = mutator or (
-            self._provider_mutator if getattr(self.provider, "is_mock", False)
-            else self._instructing_mutator)
+            self._instructing_mutator
+            if (getattr(self.provider, "is_mock", False) is False and cfg.instruct)
+            else self._provider_mutator)
         self.baseline_runs: List[float] = []
         self.baseline_manifest = None
         self.discards = 0

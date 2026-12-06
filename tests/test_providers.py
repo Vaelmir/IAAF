@@ -59,7 +59,8 @@ class TestDiscovery(unittest.TestCase):
         script = fake_provider_script()
         repo = make_repo()
         cfg = Config(repo=Path(repo), rounds=1, provider_name="real",
-                     provider_configs=[{"name": "real", "argv": [sys.executable, script]}])
+                     provider_configs=[{"name": "real", "argv": [sys.executable, script]}],
+                     instruct=False)
         r = Orchestrator(cfg).run()
         self.assertEqual(r["rounds"][0]["decision"], "keep")
         self.assertEqual(Path(repo, "target.py").read_text().count("2.0"), 1)
