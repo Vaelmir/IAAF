@@ -12,6 +12,7 @@ scripts/provision_iaaf.ps1 (not applied automatically).
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 from dataclasses import dataclass
@@ -64,7 +65,8 @@ def sign_result(result: EvalResult, private_seed: bytes, key_id: str = "eval-k1"
     """Broker-side signing (private seed stays with the evaluator identity)."""
     payload = json.dumps({"request_id": result.request_id, "metric": result.metric,
                           "ok": result.ok, "error": result.error}, sort_keys=True)
-    rec = sign_receipt(private_seed, "eval-broker", 0, payload, "GENESIS",
+    cp_hash = hashlib.sha256(payload.encode()).hexdigest()
+    rec = sign_receipt(private_seed, "eval-broker", 0, cp_hash, "GENESIS",
                        is_mock=False, key_id=key_id)
     return {"result": result.__dict__, "receipt": rec.to_dict(),
             "public_key": ed25519.publickey(private_seed).hex()}
@@ -73,6 +75,11 @@ def sign_result(result: EvalResult, private_seed: bytes, key_id: str = "eval-k1"
 def verify_result(bundle: dict, public_key: bytes) -> bool:
     from iaaf.anchor.receipt import Receipt, verify_receipt
     rc = bundle["receipt"]
+    res = bundle["result"]
+    payload = json.dumps({"request_id": res["request_id"], "metric": res["metric"],
+                          "ok": res["ok"], "error": res["error"]}, sort_keys=True)
+    if hashlib.sha256(payload.encode()).hexdigest() != rc["checkpoint_hash"]:
+        return False
     receipt = Receipt(rc["anchor_id"], rc["seq"], rc["checkpoint_hash"],
                       rc["prev_hash"], rc["ts"], rc["signature"],
                       rc.get("is_mock", False), rc.get("key_id", ""))
