@@ -22,11 +22,20 @@ Status: **broker + provisioning authored; OS identities NOT yet applied; D2-B NO
 - Trusted result delivery: broker-signed results; experiment cannot forge.
 - Independent certification: signature verified with public key only.
 
-## Not yet done (requires owner-approved provisioning + tests)
-- Create the two accounts, apply ACLs, AppContainer candidate launch.
-- Runtime tests: read heldout (deny), modify evaluator (deny), inject, access
-  signing material (deny), escape sandbox, unauthorized network, kill supervisor,
-  forge result. **D2-B is not claimed until these OS-enforced tests pass.**
+## OS-enforced test result (Phase 3.11.2, NTFS C:)
+- `iaaf-exp` read heldout → **Access is denied** (PermissionDenied). ✅
+- `iaaf-eval` read heldout → **IAAF_HELDOUT_SECRET** (allowed). ✅
+- ACLs applied: only `Administrators` + `iaaf-eval`; `iaaf-exp` denied.
+- Identities + dirs **rolled back** (reversible); unrelated config untouched.
+
+## Hard constraint discovered
+- `D:` is **exFAT** → NTFS ACLs are a no-op there. Evaluator/held-out storage
+  **must** reside on an NTFS volume (e.g., `C:\IAAF_iaaf`). Code repo may stay on D:.
+
+## Not yet done (D2-B NOT fully claimed)
+- Execution isolation (candidate modify evaluator), supervisor-kill, injection,
+  network, forge tests still pending. D2-B is only **partially** enforced
+  (confidentiality proven); no full claim until all mandatory tests pass.
 
 ## Preserved
 D2-A disclosures; atomic Git CAS; external-anchor fail-closed; mock-vs-real labels.
