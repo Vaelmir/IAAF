@@ -50,6 +50,10 @@ class MetricParseError(RuntimeError):
     pass
 
 
+class AnchorHalt(RuntimeError):
+    """Raised when required anchoring fails; stops further anchored execution."""
+
+
 @dataclass
 class Config:
     repo: Path
@@ -69,6 +73,9 @@ class Config:
     dry_run: bool = False
     max_discards: int = 8
     provider_configs: Optional[list] = None
+    anchor_mode: int = 0
+    anchor: object = None
+    receipts_path: Optional[Path] = None
 
     def __post_init__(self):
         self.repo = Path(self.repo)
@@ -81,6 +88,10 @@ class Config:
             self.workdir_root = Path(tempfile.mkdtemp(prefix="iaaf-wt-"))
         else:
             self.workdir_root = Path(self.workdir_root)
+        if self.receipts_path is None:
+            self.receipts_path = self.repo / ".iaaf" / "receipts.jsonl"
+        else:
+            self.receipts_path = Path(self.receipts_path)
 
 
 class Orchestrator:
@@ -106,6 +117,12 @@ class Orchestrator:
         self.baseline_manifest = None
         self.discards = 0
         self.last_report: dict = {}
+        from iaaf.anchor.receipt import load_key
+        from iaaf.anchor.mode import AnchorMode
+        self.anchor = cfg.anchor
+        self.anchor_key = load_key()
+        self.receipts_path = cfg.receipts_path
+        self._last_cp = None
 
     # ---- helpers -------------------------------------------------------
     def _git(self, *args: str, cwd: Path | None = None):
@@ -156,6 +173,11 @@ class Orchestrator:
 
     # ---- preflight -----------------------------------------------------
     def preflight(self) -> dict:
+        from iaaf.anchor.mode import AnchorMode
+        if self.cfg.anchor_mode == AnchorMode.EXTERNAL_REQUIRED:
+            if self.anchor is None:
+                raise RuntimeError("EXTERNAL_REQUIRED anchoring but no anchor configured")
+            self.anchor.identity()  # raises AnchorUnavailable if unconfigured
         if not (self.cfg.repo / ".git").exists():
             raise RuntimeError(f"not a git repo: {self.cfg.repo}")
         if not (self.cfg.repo / self.cfg.target).exists():
@@ -189,6 +211,7 @@ class Orchestrator:
             "provider": self.cfg.provider_name,
             "mock": getattr(self.provider, "is_mock", False),
             "dry_run": self.cfg.dry_run,
+            "anchor_mode": int(self.cfg.anchor_mode),
         }
 
     # ---- one round -----------------------------------------------------
@@ -305,6 +328,39 @@ class Orchestrator:
         self.wt.remove(wt_path)
         self.wt.delete_branch(exp)
 
+    # ---- anchor checkpoint ----------------------------------------------
+    def _checkpoint(self, rid: str) -> dict:
+        from iaaf.anchor.mode import AnchorMode
+        from iaaf.anchor.base import AnchorUnavailable, AnchorError
+        from iaaf.anchor.receipt import sign
+        mode = self.cfg.anchor_mode
+        if mode == AnchorMode.DISABLED:
+            return {"anchored": False, "mode": "disabled"}
+        if self.anchor is None:
+            raise AnchorHalt("anchoring required but no anchor configured")
+        events = recover(self.cfg.events_path).events
+        seq = 1 if self._last_cp is None else self._last_cp.seq + 1
+        prev = "GENESIS" if self._last_cp is None else self._last_cp.hash
+        idem = f"{rid}:{events[-1].event_id if events else 'empty'}"
+        try:
+            if mode == AnchorMode.MOCK:
+                cp = self.anchor.submit(events)
+                receipt = sign(cp.anchor_id, cp.seq, cp.hash, cp.prev_hash,
+                               self.anchor_key or b"mock-key", is_mock=True)
+            else:  # EXTERNAL_REQUIRED
+                cp, receipt = self.anchor.submit(events, seq, prev, idem)
+        except (AnchorUnavailable, AnchorError, TypeError, AttributeError) as e:
+            if mode == AnchorMode.EXTERNAL_REQUIRED:
+                raise AnchorHalt(f"required anchoring failed: {e}")
+            return {"anchored": False, "mode": "mock", "error": str(e)}
+        with self.receipts_path.open("a", encoding="utf-8") as fh:
+            import json as _j
+            fh.write(_j.dumps(receipt.to_dict(), sort_keys=True) + "\n")
+            fh.flush()
+            os.fsync(fh.fileno())
+        self._last_cp = cp
+        return {"anchored": True, "seq": cp.seq, "mock": cp.is_mock}
+
     # ---- loop ----------------------------------------------------------
     def run(self) -> dict:
         plan = self.preflight()
@@ -316,8 +372,10 @@ class Orchestrator:
             if self.supervisor.is_stop_requested():
                 break
             completed += 1
-            rounds.append(self.run_round(completed))
+            res = self.run_round(completed)
+            rounds.append(res)
             self.ledger.record_round(0.0, 0.0)
+            self._checkpoint(res["round"])
             if self.ledger.exhausted():
                 break
         return {"dry_run": False, "plan": plan, "rounds": rounds,

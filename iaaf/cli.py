@@ -35,6 +35,20 @@ def _cfg(args) -> Config:
     provider_configs = None
     if getattr(args, "provider_config", None):
         provider_configs = json.loads(Path(args.provider_config).read_text())
+    anchor = None
+    anchor_mode = 0
+    mode = getattr(args, "anchor_mode", "disabled")
+    if mode == "mock":
+        from iaaf.anchor.local_mock import LocalMockAnchor
+        from iaaf.anchor.mode import AnchorMode
+        anchor = LocalMockAnchor(Path(args.repo) / ".iaaf" / "anchor")
+        anchor_mode = int(AnchorMode.MOCK)
+    elif mode == "external":
+        from iaaf.anchor.remote import HttpRemoteAnchor, RemoteConfig
+        from iaaf.anchor.mode import AnchorMode
+        endpoint = getattr(args, "anchor_endpoint", None)
+        anchor = HttpRemoteAnchor(RemoteConfig(endpoint) if endpoint else None)
+        anchor_mode = int(AnchorMode.EXTERNAL_REQUIRED)
     return Config(
         repo=Path(args.repo), target=args.target, eval_entry=args.eval,
         direction=args.direction, delta_min=args.delta_min,
@@ -42,6 +56,7 @@ def _cfg(args) -> Config:
         eval_timeout_s=args.timeout, seeds=args.seeds,
         deterministic=args.deterministic, provider_name=args.provider,
         dry_run=args.dry_run, provider_configs=provider_configs,
+        anchor_mode=anchor_mode, anchor=anchor,
     )
 
 
@@ -143,6 +158,10 @@ def build_parser() -> argparse.ArgumentParser:
         sp.add_argument("--provider", default="mock")
         sp.add_argument("--provider-config", default=None,
                         help="JSON file: list of {name,argv,probe,capabilities}")
+        sp.add_argument("--anchor-mode", default="disabled",
+                        choices=["disabled", "mock", "external"])
+        sp.add_argument("--anchor-endpoint", default=None,
+                        help="external anchor HTTP endpoint (mode=external)")
 
     sp = sub.add_parser("run", help="run the experiment loop")
     common(sp)

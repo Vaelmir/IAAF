@@ -11,13 +11,17 @@ from iaaf.anchor.base import (
 )
 from iaaf.anchor.local_mock import LocalMockAnchor
 from iaaf.anchor.external import ExternalAnchor
+from iaaf.anchor.remote import HttpRemoteAnchor, RemoteConfig
+from iaaf.anchor.mode import AnchorMode
+from iaaf.anchor.receipt import Receipt, sign, verify, load_key
 from iaaf.anchor.verifier import verify_events, verify_checkpoint
 from iaaf.context.events import recover
 
 __all__ = [
     "Anchor", "AnchorCheckpoint", "AnchorError", "AnchorUnavailable",
-    "LocalMockAnchor", "ExternalAnchor", "verify_events", "verify_checkpoint",
-    "anchor_events", "verify_anchored",
+    "LocalMockAnchor", "ExternalAnchor", "HttpRemoteAnchor", "RemoteConfig",
+    "AnchorMode", "Receipt", "sign", "verify", "load_key",
+    "verify_events", "verify_checkpoint", "anchor_events", "verify_anchored",
 ]
 
 
