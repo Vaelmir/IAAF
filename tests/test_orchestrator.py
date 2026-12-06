@@ -126,6 +126,14 @@ class TestOrchestrator(unittest.TestCase):
         r = Orchestrator(cfg(repo, rounds=1, delta_min=5.0), mutator=complex_tiny).run()
         self.assertEqual(r["rounds"][0]["decision"], "discard")
 
+    def test_detached_head_fails_closed(self):
+        repo = make_repo()
+        import subprocess
+        subprocess.run(["git", "-C", repo, "checkout", "-q", "--detach"], capture_output=True)
+        r = Orchestrator(cfg(repo, rounds=1)).run()
+        self.assertEqual(r["rounds"][0]["decision"], "discard")
+        self.assertEqual(r["rounds"][0]["reason"], "merge_race")
+
 
 if __name__ == "__main__":
     unittest.main()

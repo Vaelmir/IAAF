@@ -21,7 +21,7 @@ from iaaf.context.events import EventWriter, recover
 from iaaf.context.hypothesis import Hypothesis
 from iaaf.execution.worktree import WorktreeManager, ExperimentId
 from iaaf.execution.scope import ScopeValidator
-from iaaf.execution.merge import AtomicMerge, MergeError
+from iaaf.execution.merge import AtomicMerge, MergeError, sync_working_tree
 from iaaf.verification.manifest import build_manifest, ManifestError
 from iaaf.verification.integrity import ArtifactIntegrity
 from iaaf.verification.statistical import accept_noisy, accept_deterministic
@@ -252,33 +252,24 @@ class Orchestrator:
 
             if accept:
                 try:
-                    base_ref = self._git("symbolic-ref", "--short", "HEAD").stdout.strip()
+                    base_ref = self._git("symbolic-ref", "HEAD").stdout.strip()
                     if not base_ref:
-                        base_ref = self._git("rev-parse", "--abbrev-ref", "HEAD").stdout.strip()
-                    merged = False
-                    for _ in range(3):
-                        cur = self._ref(base_ref)
-                        try:
-                            AtomicMerge(self.cfg.repo).merge(base_ref, exp_ref, cur, f"keep {rid}")
-                            merged = True
-                            break
-                        except MergeError:
-                            if self._ref(base_ref) == cur:
-                                break
-                            continue
-                    if not merged:
-                        raise MergeError("base moved during merge")
-                    # sync working tree to the updated branch tip (HEAD, never HEAD~1)
-                    self._git("checkout", "-f", base_ref)
-                    self._git("reset", "--hard", base_ref)
+                        raise MergeError("detached HEAD; cannot advance branch")
+                    was_clean = not self._git(
+                        "status", "--porcelain", "--untracked-files=no").stdout.strip()
+                    AtomicMerge(self.cfg.repo).merge(base_ref, exp_ref, base, f"keep {rid}")
+                    synced = False
+                    if was_clean:
+                        self._git("reset", "--hard", base_ref)
+                        synced = True
                     self.writer.emit(rid, "round_completed",
                                      {"status": "keep", "commit": exp_ref,
                                       "metric": acc["cand_mean"] if "cand_mean" in acc else cand_runs[0],
                                       "sec": "0ms", "description": hyp.statement,
-                                      "G": acc["G"]})
+                                      "G": acc["G"], "worktree_synced": synced})
                     self._cleanup(exp, wt_path)
                     return {"round": rid, "decision": "keep", "G": acc["G"],
-                            "commit": exp_ref}
+                            "commit": exp_ref, "worktree_synced": synced}
                 except MergeError as e:
                     self.writer.emit(rid, "round_completed",
                                      {"status": "discard", "reason": "merge_race",
