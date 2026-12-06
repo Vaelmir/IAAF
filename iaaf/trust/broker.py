@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 from dataclasses import dataclass
 from pathlib import Path
@@ -40,16 +41,23 @@ class EvalResult:
     error: str = ""
 
 
-def _validate(req: dict) -> EvalRequest:
+def _validate(req: dict, allowed_root: str) -> EvalRequest:
     for k in ("request_id", "worktree", "eval_entry"):
         if k not in req:
             raise ValueError(f"missing field: {k}")
-    return EvalRequest(req["request_id"], req["worktree"], req["eval_entry"],
+    wt = req["worktree"]
+    if os.path.islink(wt):
+        raise ValueError("reparse_point_rejected")
+    real = os.path.realpath(wt)
+    allowed = os.path.realpath(allowed_root)
+    if real != allowed and not real.startswith(allowed + os.sep):
+        raise ValueError("unauthorized_path")
+    return EvalRequest(req["request_id"], wt, req["eval_entry"],
                        int(req.get("timeout_s", 60)))
 
 
-def evaluate(req: dict) -> EvalResult:
-    r = _validate(req)
+def evaluate(req: dict, allowed_root: str = r"C:\IAAF_iaaf\work") -> EvalResult:
+    r = _validate(req, allowed_root)
     from iaaf.runtime import run_with_timeout
     import sys
     res = run_with_timeout([sys.executable, r.eval_entry], r.timeout_s, cwd=r.worktree)

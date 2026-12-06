@@ -34,5 +34,13 @@ Reversible: `scripts/rollback_iaaf.ps1` removes users + C:\IAAF_iaaf.
 - Network restriction, process-injection, reparse/path-escape not yet tested/enforced.
 - D2-B is enforced for confidentiality, evaluator/guardrail/signing integrity, non-admin candidate, supervisor survival, trusted result delivery. No claim beyond tested controls.
 
+## Phase 3.11.4 — exFAT control-plane exposure (OPEN BLOCKER)
+Ran as `iaaf-exp` against D: (exFAT):
+- read source **ALLOWED**, read `.git/config` **ALLOWED**, read `.git/HEAD` **ALLOWED**, read refs **ALLOWED**, create in `.git` **ALLOWED**, create in repo root **ALLOWED**; C: heldout **DENIED**.
+**Conclusion: D2-B control-plane integrity is NOT established** — exFAT has no ACLs, so `iaaf-exp` can read/modify the dev repo and Git metadata. Required closure: run the control plane from a protected NTFS deployment and launch candidate code in an AppContainer/LPAC that only permits `C:\IAAF_iaaf\work` (volume-independent). Broker now rejects worktrees outside `C:\IAAF_iaaf\work` and reparse points. D2-B remains **partial**.
+
+## Phase 3.11.4 — supervisor protection gap (OPEN)
+- Supervisor ran as `iaaf-eval`; `iaaf-exp` `taskkill /F /PID` returned **exit 0** and the supervisor process was **terminated** (alive=False). Supervisor protection is **NOT enforced** — a restricted experiment identity can terminate the trusted supervisor. Required closure: run supervisor as a protected service identity with a DACL that denies `iaaf-exp` PROCESS_TERMINATE, or use a service PID not reachable by the experiment token.
+
 ## Preserved
 D2-A disclosures; atomic Git CAS; external-anchor fail-closed; mock-vs-real labels.

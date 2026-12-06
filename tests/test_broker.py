@@ -15,7 +15,7 @@ class TestBroker(unittest.TestCase):
 
     def test_evaluate_and_sign_verify(self):
         res = broker.evaluate({"request_id": "r1", "worktree": self.d,
-                               "eval_entry": "eval.py"})
+                               "eval_entry": "eval.py"}, allowed_root=self.d)
         self.assertTrue(res.ok)
         self.assertEqual(res.metric, 2.0)
         bundle = broker.sign_result(res, self.seed)
@@ -24,7 +24,7 @@ class TestBroker(unittest.TestCase):
 
     def test_tampered_result_rejected(self):
         res = broker.evaluate({"request_id": "r1", "worktree": self.d,
-                               "eval_entry": "eval.py"})
+                               "eval_entry": "eval.py"}, allowed_root=self.d)
         bundle = broker.sign_result(res, self.seed)
         bundle["result"]["metric"] = 999
         from iaaf.anchor import ed25519
@@ -32,13 +32,18 @@ class TestBroker(unittest.TestCase):
 
     def test_missing_field_fails_closed(self):
         with self.assertRaises(ValueError):
-            broker.evaluate({"worktree": self.d, "eval_entry": "eval.py"})
+            broker.evaluate({"worktree": self.d, "eval_entry": "eval.py"}, allowed_root=self.d)
 
     def test_no_metric_fails(self):
         Path(self.d, "bad.py").write_text("print('no metric')\n")
         res = broker.evaluate({"request_id": "r2", "worktree": self.d,
-                               "eval_entry": "bad.py"})
+                               "eval_entry": "bad.py"}, allowed_root=self.d)
         self.assertFalse(res.ok)
+
+    def test_unauthorized_path_rejected(self):
+        with self.assertRaises(ValueError):
+            broker.evaluate({"request_id": "r3", "worktree": r"D:\IAAF",
+                             "eval_entry": "eval.py"})
 
 
 if __name__ == "__main__":

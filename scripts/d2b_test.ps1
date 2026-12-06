@@ -5,7 +5,7 @@ $cred=@{}; Get-Content (Join-Path $Base '.creds') | ForEach-Object { $p=$_ -spli
 function RunAs($u,$argv,$out,$err){ $p=Start-Process -FilePath $argv[0] -ArgumentList $argv[1..($argv.Length-1)] -Credential (New-Object PSCredential($u,$cred[$u])) -Wait -NoNewWindow -PassThru -RedirectStandardOutput $out -RedirectStandardError $err; return $p.ExitCode }
 
 # Supervisor runs as iaaf-eval (trusted), experiment cannot kill it
-$sup=Start-Process -FilePath $PY -ArgumentList '-c','import time;time.sleep(600)' -Credential (New-Object PSCredential('iaaf-eval',$cred['iaaf-eval'])) -PassThru -WindowStyle Hidden
+$sup=Start-Process -FilePath 'powershell.exe' -ArgumentList '-NoProfile','-Command','Start-Sleep -Seconds 600' -Credential (New-Object PSCredential('iaaf-eval',$cred['iaaf-eval'])) -PassThru -WindowStyle Hidden
 Start-Sleep -Seconds 2
 "Supervisor PID: $($sup.Id) (iaaf-eval)"
 
@@ -20,6 +20,9 @@ Get-Content (Join-Path $Base 'brk.out'); Get-Content (Join-Path $Base 'brk.err')
 "=== EXP terminate supervisor (expect DENIED) ==="
 $tk=Start-Process -FilePath 'taskkill.exe' -ArgumentList '/F','/PID',"$($sup.Id)" -Credential (New-Object PSCredential('iaaf-exp',$cred['iaaf-exp'])) -Wait -NoNewWindow -PassThru -RedirectStandardOutput (Join-Path $Base 'tk.out') -RedirectStandardError (Join-Path $Base 'tk.err')
 "taskkill exit: $($tk.ExitCode)"; Get-Content (Join-Path $Base 'tk.out'); Get-Content (Join-Path $Base 'tk.err')
+Start-Sleep -Seconds 1
+$alive = Get-Process -Id $sup.Id -ErrorAction SilentlyContinue
+"Supervisor alive after exp kill: " + [bool]$alive
 
 "=== VERIFY signed result (control) ==="
 & $PY -c "import json,sys; sys.path.insert(0,r'D:\IAAF'); from iaaf.trust import broker; b=json.load(open(r'C:\IAAF_iaaf\results\result.json')); pk=bytes.fromhex(b['public_key']); print('VERIFY', broker.verify_result(b, pk))"
