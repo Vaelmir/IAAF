@@ -30,6 +30,19 @@ Certification and enforceable interruption require D2-B/C (separate OS privilege
 py -m unittest discover -s tests -v
 ```
 
+## Providers
+
+`mock` is the deterministic test provider (never reported as real). Real
+providers are configured, not hardcoded:
+
+```
+py -m iaaf.cli providers --config providers.json
+py -m iaaf.cli run --repo . --provider real --provider-config providers.json
+```
+
+`providers.json` is a list of `{name, argv, probe, capabilities, mock}`.
+A provider is available only if its `probe` exits 0; otherwise use fails closed.
+
 ## Requirements
 
 Python 3.11+, Git. No third-party dependencies.

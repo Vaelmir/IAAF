@@ -65,6 +65,52 @@ def run_with_timeout(cmd, timeout_s: int, cwd=None,
     return ProcResult(proc.returncode, timed_out, stdout or "", stderr or "", elapsed)
 
 
+def run_with_input(cmd, input_text: str, timeout_s: int, cwd=None,
+                   kill_tree: bool = True) -> ProcResult:
+    """Run a command feeding stdin from a temp file; capture stdout/stderr via
+    temp files. On timeout, terminate the process tree."""
+    start = time.monotonic()
+    popen_kwargs = {}
+    if os.name == "nt":
+        popen_kwargs["creationflags"] = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+    else:
+        popen_kwargs["start_new_session"] = True
+    out = tempfile.TemporaryFile(mode="w+", encoding="utf-8")
+    err = tempfile.TemporaryFile(mode="w+", encoding="utf-8")
+    infile = tempfile.NamedTemporaryFile(mode="w", encoding="utf-8",
+                                         delete=False, suffix=".in")
+    timed_out = False
+    try:
+        infile.write(input_text)
+        infile.close()
+        with open(infile.name, "rb") as fh:
+            proc = subprocess.Popen(cmd, cwd=cwd, stdin=fh, stdout=out, stderr=err,
+                                    text=True, **popen_kwargs)
+            try:
+                proc.wait(timeout=timeout_s)
+            except subprocess.TimeoutExpired:
+                timed_out = True
+                if kill_tree:
+                    _kill_tree(proc)
+                try:
+                    proc.wait(timeout=10)
+                except subprocess.TimeoutExpired:
+                    pass
+        out.seek(0)
+        err.seek(0)
+        stdout = out.read()
+        stderr = err.read()
+    finally:
+        out.close()
+        err.close()
+        try:
+            os.unlink(infile.name)
+        except OSError:
+            pass
+    elapsed = time.monotonic() - start
+    return ProcResult(proc.returncode, timed_out, stdout or "", stderr or "", elapsed)
+
+
 def _kill_tree(proc: subprocess.Popen) -> None:
     if os.name == "nt":
         subprocess.run(["taskkill", "/F", "/T", "/PID", str(proc.pid)],

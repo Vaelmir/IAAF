@@ -29,6 +29,7 @@ from iaaf.verification.simplicity import SimplicityPolicy
 from iaaf.verification.report import ProvisionalReport
 from iaaf.runtime import run_with_timeout
 from iaaf.providers.base import get_provider, ProviderUnavailable
+from iaaf.providers.discovery import build_adapters
 
 METRIC_RE = re.compile(r"metric:\s*(-?\d+(?:\.\d+)?)")
 
@@ -67,6 +68,7 @@ class Config:
     owner_token: Optional[str] = None
     dry_run: bool = False
     max_discards: int = 8
+    provider_configs: Optional[list] = None
 
     def __post_init__(self):
         self.repo = Path(self.repo)
@@ -98,7 +100,7 @@ class Orchestrator:
         self.scope = ScopeValidator(self.charter.scope_globs)
         self.integrity = ArtifactIntegrity()
         self.simplicity = SimplicityPolicy(min_meaningful=cfg.delta_min)
-        self.provider = get_provider(cfg.provider_name)
+        self.provider = get_provider(cfg.provider_name, build_adapters(cfg.provider_configs))
         self.mutator = mutator or self._provider_mutator
         self.baseline_runs: List[float] = []
         self.baseline_manifest = None

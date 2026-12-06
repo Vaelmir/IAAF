@@ -32,13 +32,16 @@ exit codes:
 
 
 def _cfg(args) -> Config:
+    provider_configs = None
+    if getattr(args, "provider_config", None):
+        provider_configs = json.loads(Path(args.provider_config).read_text())
     return Config(
         repo=Path(args.repo), target=args.target, eval_entry=args.eval,
         direction=args.direction, delta_min=args.delta_min,
         epsilon0=args.epsilon0, rounds=args.rounds,
         eval_timeout_s=args.timeout, seeds=args.seeds,
         deterministic=args.deterministic, provider_name=args.provider,
-        dry_run=args.dry_run,
+        dry_run=args.dry_run, provider_configs=provider_configs,
     )
 
 
@@ -97,6 +100,13 @@ def cmd_verify(args) -> int:
     return EXIT_OK if ok else EXIT_INTEGRITY
 
 
+def cmd_providers(args) -> int:
+    from iaaf.providers.discovery import discover
+    configs = json.loads(Path(args.config).read_text()) if args.config else []
+    print(json.dumps([vars(p) for p in discover(configs)], indent=2))
+    return EXIT_OK
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="iaaf", description="IAAF autonomous experimentation (D2-A provisional).",
                                 epilog=EPILOG, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -114,11 +124,17 @@ def build_parser() -> argparse.ArgumentParser:
         sp.add_argument("--seeds", type=int, default=3)
         sp.add_argument("--deterministic", action="store_true")
         sp.add_argument("--provider", default="mock")
+        sp.add_argument("--provider-config", default=None,
+                        help="JSON file: list of {name,argv,probe,capabilities}")
 
     sp = sub.add_parser("run", help="run the experiment loop")
     common(sp)
-    sp.add_argument("--dry-run", action="store_true", help="preflight + plan only, no target changes")
+    sp.add_argument("--dry-run", action="store_true", help="preflight and plan only, no target changes")
     sp.set_defaults(func=cmd_run)
+
+    sp = sub.add_parser("providers", help="discover configured providers")
+    sp.add_argument("--config", default=None, help="JSON file of provider configs")
+    sp.set_defaults(func=cmd_providers)
 
     sp = sub.add_parser("status", help="summarize events.jsonl")
     sp.add_argument("--repo", default=".")

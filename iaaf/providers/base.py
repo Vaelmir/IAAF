@@ -10,9 +10,14 @@ class ProviderUnavailable(RuntimeError):
     pass
 
 
-def get_provider(name: str) -> ModelAdapter:
+def get_provider(name: str, registry: dict | None = None) -> ModelAdapter:
+    if registry and name in registry:
+        adapter = registry[name]
+        if getattr(adapter, "available", lambda: True)():
+            return adapter
+        raise ProviderUnavailable(f"provider '{name}' probe failed")
     if name == "mock":
         return MockProvider()
-    # No real provider adapters are implemented yet -> fail closed.
+    # No real provider adapters are implemented/available -> fail closed.
     raise ProviderUnavailable(
-        f"provider '{name}' is not available; only 'mock' is implemented")
+        f"provider '{name}' is not available; only 'mock' and configured command providers are supported")

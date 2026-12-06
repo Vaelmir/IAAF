@@ -1,6 +1,12 @@
 """Provider adapters. Real adapters are added only after interface verification."""
 
 from iaaf.providers.mock import MockProvider
+from iaaf.providers.command import CommandAdapter, CommandSpec
+from iaaf.providers.discovery import discover, build_adapters, ProviderInfo
 from iaaf.providers.base import ProviderUnavailable, get_provider
 
-__all__ = ["MockProvider", "ProviderUnavailable", "get_provider"]
+__all__ = [
+    "MockProvider", "CommandAdapter", "CommandSpec",
+    "discover", "build_adapters", "ProviderInfo",
+    "ProviderUnavailable", "get_provider",
+]
