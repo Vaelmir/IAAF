@@ -18,12 +18,12 @@ typedef LONG (WINAPI *PFN_CreateAppContainerProfile)(PCWSTR, PCWSTR, PCWSTR,
 
 int wmain(int argc, wchar_t** argv){
   PSID psid = nullptr;
-  HMODULE mods[2] = { LoadLibraryW(L"kernel32.dll"), LoadLibraryW(L"kernelbase.dll") };
+  HMODULE mods[1] = { LoadLibraryW(L"userenv.dll") };
   const char* names[2] = { "CreateAppContainerProfileW", "CreateAppContainerProfile" };
   PFN_CreateAppContainerProfile fn = nullptr;
-  for(int i=0;i<2 && !fn;i++) fn = (PFN_CreateAppContainerProfile)GetProcAddress(mods[i], names[0]);
-  for(int i=0;i<2 && !fn;i++) fn = (PFN_CreateAppContainerProfile)GetProcAddress(mods[i], names[1]);
-  if(!fn){ wprintf(L"CreateAppContainerProfile not found\n"); return 1; }
+  for(int i=0;i<1 && !fn;i++) fn = (PFN_CreateAppContainerProfile)GetProcAddress(mods[i], names[0]);
+  for(int i=0;i<1 && !fn;i++) fn = (PFN_CreateAppContainerProfile)GetProcAddress(mods[i], names[1]);
+  if(!fn){ wprintf(L"CreateAppContainerProfile not found in userenv.dll\n"); return 1; }
   DWORD r = fn(L"IAAFCandidate", L"IAAF", L"candidate", nullptr, 0, &psid);
   if(r){ wprintf(L"CreateAppContainerProfile err %lu\n", r); return 1; }
   wchar_t* sidStr = nullptr; ConvertSidToStringSidW(psid, &sidStr);

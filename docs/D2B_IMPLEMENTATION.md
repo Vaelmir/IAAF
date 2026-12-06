@@ -63,3 +63,9 @@ D2-A disclosures; atomic Git CAS; external-anchor fail-closed; mock-vs-real labe
 - Real iaaf-supervisor (C:\IAAF_iaaf\iaaf-supervisor.exe) recreated via New-Service -> RUNNING under NT SERVICE\\iaaf-supervisor, sdset restricted SID. iaaf-exp taskkill -> Access denied; process ALIVE.
 - AppContainer launcher (scripts/appcontainer_probe.cpp) compiled, but CreateAppContainerProfile not resolvable (kernel32/kernelbase) in this environment -> AppContainer candidate isolation BLOCKED. D: exFAT exposure remains.
 - D2-B NOT established.
+
+## Phase 3.11.9 - AppContainer API corrected; isolation NOT achieved
+- CreateAppContainerProfile resolves from **userenv.dll** (not kernel32/kernelbase). Launcher runs, child exit 0.
+- BUT candidate read D:\\IAAF source, .git\\config, control\\VERSION, heldout secret, signing seed -> AppContainer inherits the launching Administrator token; no filesystem restriction.
+- Required: launch under a restricted/LPAC token as non-admin (iaaf-exp) and grant only work; AppContainer alone is insufficient with an admin parent.
+- D2-B NOT established; D: exposure remains.
