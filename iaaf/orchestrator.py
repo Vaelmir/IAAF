@@ -117,10 +117,10 @@ class Orchestrator:
         self.baseline_manifest = None
         self.discards = 0
         self.last_report: dict = {}
-        from iaaf.anchor.receipt import load_key
+        from iaaf.anchor.receipt import load_public_key
         from iaaf.anchor.mode import AnchorMode
         self.anchor = cfg.anchor
-        self.anchor_key = load_key()
+        self.anchor_key = load_public_key()
         self.receipts_path = cfg.receipts_path
         self._last_cp = None
 
@@ -332,7 +332,7 @@ class Orchestrator:
     def _checkpoint(self, rid: str) -> dict:
         from iaaf.anchor.mode import AnchorMode
         from iaaf.anchor.base import AnchorUnavailable, AnchorError
-        from iaaf.anchor.receipt import sign
+        from iaaf.anchor.receipt import sign_receipt
         mode = self.cfg.anchor_mode
         if mode == AnchorMode.DISABLED:
             return {"anchored": False, "mode": "disabled"}
@@ -345,8 +345,9 @@ class Orchestrator:
         try:
             if mode == AnchorMode.MOCK:
                 cp = self.anchor.submit(events)
-                receipt = sign(cp.anchor_id, cp.seq, cp.hash, cp.prev_hash,
-                               self.anchor_key or b"mock-key", is_mock=True)
+                receipt = sign_receipt(b"mock-anchor-seed-0000000000000000",
+                                       cp.anchor_id, cp.seq, cp.hash, cp.prev_hash,
+                                       is_mock=True, key_id="mock")
             else:  # EXTERNAL_REQUIRED
                 cp, receipt = self.anchor.submit(events, seq, prev, idem)
         except (AnchorUnavailable, AnchorError, TypeError, AttributeError) as e:

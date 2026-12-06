@@ -32,6 +32,7 @@ class RemoteConfig:
     endpoint: str
     anchor_id: str = "external"
     timeout_s: int = 30
+    public_key_hex: str = ""   # client holds only the public verification key
 
 
 class HttpRemoteAnchor(Anchor):
@@ -86,6 +87,13 @@ class HttpRemoteAnchor(Anchor):
             prev_hash=rc["prev_hash"], hash=rc["checkpoint_hash"], is_mock=False,
         )
         receipt = Receipt(**rc)
+        # Client verifies the server's signature with the public key only.
+        from iaaf.anchor.receipt import verify_receipt
+        pk = bytes.fromhex(self.cfg.public_key_hex) if self.cfg.public_key_hex else None
+        if pk is None:
+            raise AnchorUnavailable("no public verification key configured")
+        if not verify_receipt(receipt, pk):
+            raise AnchorError("invalid anchor receipt signature")
         return cp, receipt
 
     def latest(self) -> AnchorCheckpoint:

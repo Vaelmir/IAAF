@@ -6,7 +6,7 @@ from pathlib import Path
 
 from iaaf.anchor.local_mock import LocalMockAnchor
 from iaaf.anchor.mode import AnchorMode
-from iaaf.anchor.receipt import sign, verify, load_key
+from iaaf.anchor.receipt import sign_receipt, verify_receipt, load_public_key
 from iaaf.anchor.remote import HttpRemoteAnchor, RemoteConfig
 from iaaf.anchor.base import AnchorUnavailable, AnchorError
 from iaaf.orchestrator import Config, Orchestrator, AnchorHalt
@@ -32,14 +32,16 @@ def cfg(repo, **kw):
 
 class TestReceipt(unittest.TestCase):
     def test_sign_verify(self):
-        key = b"secret"
-        r = sign("a", 1, "h", "GENESIS", key)
-        self.assertTrue(verify(r, key))
-        r.signature = "bad"
-        self.assertFalse(verify(r, key))
+        seed = bytes(range(32))
+        from iaaf.anchor import ed25519
+        pk = ed25519.publickey(seed)
+        r = sign_receipt(seed, "a", 1, "h", "GENESIS", key_id="k1")
+        self.assertTrue(verify_receipt(r, pk))
+        r.signature = "00" * 64
+        self.assertFalse(verify_receipt(r, pk))
 
-    def test_load_key_absent(self):
-        self.assertIsNone(load_key("IAAF_NOPE_XYZ"))
+    def test_load_public_key_absent(self):
+        self.assertIsNone(load_public_key("IAAF_NOPE_XYZ"))
 
 
 class TestOrchestratorAnchor(unittest.TestCase):
