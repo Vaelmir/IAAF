@@ -77,6 +77,9 @@ class Config:
     anchor: object = None
     receipts_path: Optional[Path] = None
     instruct: bool = True
+    metric_domain: Optional[tuple] = None
+    metric_secondary: Optional[tuple] = None
+    require_domain: bool = False
 
     def __post_init__(self):
         self.repo = Path(self.repo)
@@ -282,6 +285,21 @@ class Orchestrator:
                                    self.cfg.direction, self.cfg.delta_min, self.cfg.epsilon0)
 
             added, branches = self._diff_stats(base, exp_ref)
+
+            from iaaf.verification.guardrails import Guardrail
+            gr = Guardrail(domain=self.cfg.metric_domain,
+                           secondary=self.cfg.metric_secondary,
+                           require_domain=self.cfg.require_domain)
+            ok_g, reason_g = gr.validate(cand_runs[0])
+            if not ok_g:
+                self.writer.emit(rid, "round_completed",
+                                 {"status": "discard", "reason": f"metric_invalid:{reason_g}",
+                                  "commit": exp_ref, "metric": cand_runs[0]})
+                self._discard(exp, wt_path)
+                self.discards += 1
+                return {"round": rid, "decision": "discard",
+                        "reason": f"metric_invalid:{reason_g}"}
+
             simp = self.simplicity.evaluate(added, branches, True, acc["G"])
             accept = acc["accept"] and simp.decision == "keep"
 
