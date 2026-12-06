@@ -14,18 +14,13 @@ namespace IAAF {
       ServiceBase.Run(new SupervisorService());
     }
     protected override void OnStart(string[] args){
-      // enable restricted service SID
-      IntPtr h=OpenSCManager(null,null,0x2);
-      IntPtr s=OpenService(h,"IAAFSupervisor",0x2|0x8);
-      ChangeServiceConfig2(s,2,ref sidType,0,null,0,0,null,null,null,null);
-      CloseServiceHandle(s); CloseServiceHandle(h);
-      Thread.Sleep(Timeout.Infinite); // supervisor loop placeholder
+      new Thread(()=>{ Thread.Sleep(Timeout.Infinite); }).Start();
     }
     [StructLayout(LayoutKind.Sequential)] struct SERVICE_SID_INFO { public uint dwServiceSidType; }
     static uint sidType=1; // SERVICE_SID_TYPE_RESTRICTED
     [DllImport("advapi32.dll",SetLastError=true)] static extern IntPtr OpenSCManager(string a,string b,uint c);
     [DllImport("advapi32.dll",SetLastError=true)] static extern IntPtr OpenService(IntPtr h,string n,uint a);
-    [DllImport("advapi32.dll",SetLastError=true)] static extern bool ChangeServiceConfig2(IntPtr s,uint lvl,ref SERVICE_SID_INFO info,uint a);
+    [DllImport("advapi32.dll",SetLastError=true)] static extern bool ChangeServiceConfig2(IntPtr s,uint lvl,ref SERVICE_SID_INFO info);
     [DllImport("advapi32.dll",SetLastError=true)] static extern bool CloseServiceHandle(IntPtr h);
   }
 }

@@ -51,3 +51,8 @@ D2-A disclosures; atomic Git CAS; external-anchor fail-closed; mock-vs-real labe
 - sc sdset service DACL denies iaaf-exp SERVICE_STOP/CHANGE/DELETE (verified error 5).
 - UNVERIFIED native sources: scripts/supervisor_service.cs (proper ServiceBase + restricted SID), scripts/appcontainer_launcher.cs (AppContainer scoped to work). Not compiled/tested.
 - OPEN: service host not running (1053), AppContainer not enforced, D: exFAT still readable by iaaf-exp, network/injection/hardlink tests pending. D2-B NOT established.
+
+## Phase 3.11.6 (compile attempt) - supervisor NOT operational
+- Compiled scripts/supervisor_service.cs -> C:\IAAF_iaaf\iaaf-supervisor.exe (ServiceBase host, OnStart returns via background thread).
+- Service iaaf-supervisor created with restricted service DACL; obj= NT SERVICE\\iaaf-supervisor. Start fails with error 87 (ERROR_INVALID_PARAMETER) even as LocalSystem. Supervisor NOT operational; process-object DACL untested.
+- AppContainer launcher source not compiled/tested. D: exFAT still readable by iaaf-exp. D2-B NOT established.
