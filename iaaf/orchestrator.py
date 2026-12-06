@@ -112,7 +112,9 @@ class Orchestrator:
         self.integrity = ArtifactIntegrity()
         self.simplicity = SimplicityPolicy(min_meaningful=cfg.delta_min)
         self.provider = get_provider(cfg.provider_name, build_adapters(cfg.provider_configs))
-        self.mutator = mutator or self._provider_mutator
+        self.mutator = mutator or (
+            self._provider_mutator if getattr(self.provider, "is_mock", False)
+            else self._instructing_mutator)
         self.baseline_runs: List[float] = []
         self.baseline_manifest = None
         self.discards = 0
@@ -143,6 +145,17 @@ class Orchestrator:
     def _provider_mutator(self, target_path: Path) -> str:
         current = target_path.read_text(encoding="utf-8")
         result = self.provider.run(current, budget={}, session=None)
+        return result.output
+
+    def _instructing_mutator(self, target_path: Path) -> str:
+        current = target_path.read_text(encoding="utf-8")
+        instruction = (
+            "You are improving a Python target file. Increase the value returned "
+            "by metric(). Return a FINITE number (never infinity or NaN). Do NOT run "
+            "commands or use tools. Reply with ONLY the "
+            "full new file contents, no prose, no code fences.\n\n" + current
+        )
+        result = self.provider.run(instruction, budget={}, session=None)
         return result.output
 
     def _run_eval(self, cwd: Path, seed: int) -> float:
@@ -217,7 +230,9 @@ class Orchestrator:
     # ---- one round -----------------------------------------------------
     def run_round(self, index: int) -> dict:
         rid = uuid.uuid4().hex[:12]
-        self.writer.emit(rid, "round_started", {"index": index})
+        self.writer.emit(rid, "round_started",
+                         {"index": index, "provider": self.provider.name,
+                          "model": getattr(self.provider, "model", "")})
         exp = ExperimentId.create(f"r{index}")
         wt_path = self.cfg.workdir_root / exp.uid
         base = self._ref("HEAD")

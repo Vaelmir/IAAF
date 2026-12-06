@@ -24,6 +24,12 @@ def get_provider(name: str, registry: dict | None = None) -> ModelAdapter:
         if adapter.available():
             return adapter
         raise ProviderUnavailable("provider 'claude' is not available")
+    if name == "fcc-codex":
+        from iaaf.providers.fcc import FccCodexAdapter
+        adapter = FccCodexAdapter()
+        if adapter.available():
+            return adapter
+        raise ProviderUnavailable("provider 'fcc-codex' is not available")
     # No real provider adapters are implemented/available -> fail closed.
     raise ProviderUnavailable(
         f"provider '{name}' is not available; only 'mock' and configured command providers are supported")

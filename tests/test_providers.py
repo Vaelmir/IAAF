@@ -106,5 +106,15 @@ class TestClaudeAdapterMechanics(unittest.TestCase):
         self.assertFalse(a.is_mock)
 
 
+class TestFccAdapter(unittest.TestCase):
+    def test_fcc_adapter_is_real(self):
+        from iaaf.providers.fcc import FccCodexAdapter
+        a = FccCodexAdapter()
+        self.assertFalse(a.is_mock)
+        self.assertEqual(a.model, "nvidia_nim/moonshotai/kimi-k3.1-pro")
+        # availability reflects the installed wrapper; do not call the model here
+        self.assertIsInstance(a.available(), bool)
+
+
 if __name__ == "__main__":
     unittest.main()
