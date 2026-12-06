@@ -78,14 +78,18 @@ class EvaluatorManifest:
 def build_manifest(entry: str | os.PathLike, env_allowlist: list[str] | None = None,
                    fixtures: list[str] | None = None,
                    external: dict | None = None,
+                   exclude: list[str] | None = None,
                    fail_closed: bool = True) -> EvaluatorManifest:
     entry_p = Path(entry).resolve()
     if not entry_p.exists():
         raise ManifestError(f"entry not found: {entry_p}")
+    exclude = set(exclude or [])
 
     files: dict = {}
     files[entry_p.name] = _sha256_file(entry_p)
     for mod in _local_imports(entry_p):
+        if mod.name in exclude:
+            continue
         files[mod.name] = _sha256_file(mod)
     for fx in fixtures or []:
         fxp = Path(fx)

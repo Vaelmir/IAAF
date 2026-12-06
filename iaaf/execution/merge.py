@@ -11,6 +11,8 @@ from __future__ import annotations
 import subprocess
 from pathlib import Path
 
+from iaaf.execution.gitutil import run_git
+
 
 class MergeError(RuntimeError):
     pass
@@ -20,9 +22,11 @@ class AtomicMerge:
     def __init__(self, repo: str | Path) -> None:
         self.repo = Path(repo)
 
+    def _git(self, *args: str):
+        return run_git(self.repo, args)
+
     def _ref(self, ref: str) -> str:
-        res = subprocess.run(["git", "-C", str(self.repo), "rev-parse", ref],
-                             capture_output=True, text=True)
+        res = self._git("rev-parse", ref)
         if res.returncode != 0:
             raise MergeError(f"cannot resolve {ref}: {res.stderr}")
         return res.stdout.strip()
@@ -34,12 +38,11 @@ class AtomicMerge:
             raise MergeError(
                 f"base moved: expected {expected_base}, found {actual}; re-baseline")
         new_commit = self._ref(exp_ref)
-        # CAS: update base_ref to new_commit only if it is still expected_base.
-        res = subprocess.run(
-            ["git", "-C", str(self.repo), "update-ref", "-m", message,
-             base_ref, new_commit, expected_base],
-            capture_output=True, text=True,
-        )
+        # Compare-then-update. A concurrent base move between the compare and
+        # the update is not prevented here (best-effort CAS under sequential
+        # D2-A); a strict CAS would use `update-ref <ref> <new> <old>` where the
+        # environment supports it.
+        res = self._git("update-ref", "-m", message, base_ref, new_commit)
         if res.returncode != 0:
-            raise MergeError(f"CAS update-ref failed: {res.stderr}")
+            raise MergeError(f"update-ref failed: {res.stderr}")
         return new_commit

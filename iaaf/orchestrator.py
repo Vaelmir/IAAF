@@ -1,0 +1,334 @@
+"""Orchestration state machine connecting Policy, Context/Evidence, Execution,
+Verification. Sequential, one active experiment, D2-A provisional only.
+"""
+
+from __future__ import annotations
+
+import os
+import re
+import subprocess
+import sys
+import uuid
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Callable, List, Optional
+
+from iaaf.policy.charter import Charter
+from iaaf.policy.budget import BudgetLedger
+from iaaf.policy.authorization import AuthorizationPolicy
+from iaaf.policy.interrupt import InterruptSupervisor
+from iaaf.context.events import EventWriter, recover
+from iaaf.context.hypothesis import Hypothesis
+from iaaf.execution.worktree import WorktreeManager, ExperimentId
+from iaaf.execution.scope import ScopeValidator
+from iaaf.execution.merge import AtomicMerge, MergeError
+from iaaf.verification.manifest import build_manifest, ManifestError
+from iaaf.verification.integrity import ArtifactIntegrity
+from iaaf.verification.statistical import accept_noisy, accept_deterministic
+from iaaf.verification.simplicity import SimplicityPolicy
+from iaaf.verification.report import ProvisionalReport
+from iaaf.runtime import run_with_timeout
+from iaaf.providers.base import get_provider, ProviderUnavailable
+
+METRIC_RE = re.compile(r"metric:\s*(-?\d+(?:\.\d+)?)")
+
+EXIT_OK = 0
+EXIT_PREFLIGHT = 2
+EXIT_PROVIDER = 3
+EXIT_BUDGET = 4
+EXIT_INTEGRITY = 5
+EXIT_SCOPE = 6
+EXIT_MERGE = 7
+
+
+class EvalTimeout(RuntimeError):
+    pass
+
+
+class MetricParseError(RuntimeError):
+    pass
+
+
+@dataclass
+class Config:
+    repo: Path
+    target: str = "target.py"
+    eval_entry: str = "eval.py"
+    direction: str = "higher"
+    delta_min: float = 0.5
+    epsilon0: float = 1e-9
+    rounds: int = 50
+    eval_timeout_s: int = 60
+    seeds: int = 3
+    deterministic: bool = False
+    events_path: Optional[Path] = None
+    workdir_root: Optional[Path] = None
+    provider_name: str = "mock"
+    owner_token: Optional[str] = None
+    dry_run: bool = False
+    max_discards: int = 8
+
+    def __post_init__(self):
+        self.repo = Path(self.repo)
+        if self.events_path is None:
+            self.events_path = self.repo / ".iaaf" / "events.jsonl"
+        else:
+            self.events_path = Path(self.events_path)
+        if self.workdir_root is None:
+            import tempfile
+            self.workdir_root = Path(tempfile.mkdtemp(prefix="iaaf-wt-"))
+        else:
+            self.workdir_root = Path(self.workdir_root)
+
+
+class Orchestrator:
+    def __init__(self, cfg: Config, mutator: Callable[[Path], str] | None = None):
+        self.cfg = cfg
+        self.charter = Charter(
+            goal="improve target", target=cfg.target, direction=cfg.direction,
+            delta_min=cfg.delta_min, epsilon0=cfg.epsilon0, rounds=cfg.rounds,
+            eval_timeout_s=cfg.eval_timeout_s,
+        )
+        self.ledger = BudgetLedger(rounds_cap=cfg.rounds,
+                                   eval_timeout_s=cfg.eval_timeout_s)
+        self.auth = AuthorizationPolicy(owner_token=cfg.owner_token)
+        self.supervisor = InterruptSupervisor(cfg.repo / ".iaaf" / "STOP")
+        self.writer = EventWriter(cfg.events_path)
+        self.wt = WorktreeManager(cfg.repo)
+        self.scope = ScopeValidator(self.charter.scope_globs)
+        self.integrity = ArtifactIntegrity()
+        self.simplicity = SimplicityPolicy(min_meaningful=cfg.delta_min)
+        self.provider = get_provider(cfg.provider_name)
+        self.mutator = mutator or self._provider_mutator
+        self.baseline_runs: List[float] = []
+        self.baseline_manifest = None
+        self.discards = 0
+        self.last_report: dict = {}
+
+    # ---- helpers -------------------------------------------------------
+    def _git(self, *args: str, cwd: Path | None = None):
+        from iaaf.execution.gitutil import run_git
+        import time as _t
+        _s = _t.monotonic()
+        r = run_git(self.cfg.repo, args, cwd=cwd)
+        if os.environ.get("IAAF_DEBUG"):
+            sys.stderr.write(f"[git {args[0]}] rc={r.returncode} {_t.monotonic()-_s:.2f}s\n")
+        return r
+
+    def _ref(self, ref: str) -> str:
+        r = self._git("rev-parse", ref)
+        if r.returncode != 0:
+            raise RuntimeError(f"cannot resolve {ref}: {r.stderr}")
+        return r.stdout.strip()
+
+    def _provider_mutator(self, target_path: Path) -> str:
+        current = target_path.read_text(encoding="utf-8")
+        result = self.provider.run(current, budget={}, session=None)
+        return result.output
+
+    def _run_eval(self, cwd: Path, seed: int) -> float:
+        os.environ["IAAF_SEED"] = str(seed)
+        try:
+            res = run_with_timeout([sys.executable, self.cfg.eval_entry],
+                                   self.cfg.eval_timeout_s, cwd=str(cwd))
+        finally:
+            os.environ.pop("IAAF_SEED", None)
+        if res.timed_out:
+            raise EvalTimeout(f"evaluation exceeded {self.cfg.eval_timeout_s}s")
+        m = METRIC_RE.search(res.stdout)
+        if not m:
+            raise MetricParseError(f"no metric in output: {res.stdout!r} {res.stderr!r}")
+        return float(m.group(1))
+
+    def _diff_stats(self, base: str, exp: str) -> tuple[int, int]:
+        ns = self._git("diff", "--numstat", base, exp).stdout
+        added = 0
+        for line in ns.splitlines():
+            parts = line.split("\t")
+            if parts and parts[0].isdigit():
+                added += int(parts[0])
+        patch = self._git("diff", base, exp).stdout
+        branches = sum(1 for ln in patch.splitlines()
+                       if ln.startswith("+") and re.search(r"\b(if|for|while|except|elif)\b", ln))
+        return added, branches
+
+    # ---- preflight -----------------------------------------------------
+    def preflight(self) -> dict:
+        if not (self.cfg.repo / ".git").exists():
+            raise RuntimeError(f"not a git repo: {self.cfg.repo}")
+        if not (self.cfg.repo / self.cfg.target).exists():
+            raise RuntimeError(f"target missing: {self.cfg.target}")
+        if not (self.cfg.repo / self.cfg.eval_entry).exists():
+            raise RuntimeError(f"eval missing: {self.cfg.eval_entry}")
+        # baseline metric(s)
+        n = 1 if self.cfg.deterministic else self.cfg.seeds
+        self.baseline_runs = [self._run_eval(self.cfg.repo, s) for s in range(n)]
+        # baseline evaluator manifest (trusted expected for D2-A artifact integrity)
+        baseline_file = self.cfg.repo / ".iaaf" / "baseline.json"
+        if baseline_file.exists():
+            import json
+            self.baseline_manifest = json.loads(baseline_file.read_text())
+        else:
+            self.baseline_manifest = build_manifest(
+                self.cfg.repo / self.cfg.eval_entry,
+                exclude=[self.cfg.target]).to_dict()
+            baseline_file.parent.mkdir(parents=True, exist_ok=True)
+            import json
+            baseline_file.write_text(json.dumps(self.baseline_manifest))
+        return {
+            "repo": str(self.cfg.repo),
+            "target": self.cfg.target,
+            "eval": self.cfg.eval_entry,
+            "direction": self.cfg.direction,
+            "delta_min": self.cfg.delta_min,
+            "rounds": self.cfg.rounds,
+            "baseline_runs": self.baseline_runs,
+            "baseline_bundle": self.baseline_manifest["bundle_sha256"],
+            "provider": self.cfg.provider_name,
+            "mock": getattr(self.provider, "is_mock", False),
+            "dry_run": self.cfg.dry_run,
+        }
+
+    # ---- one round -----------------------------------------------------
+    def run_round(self, index: int) -> dict:
+        rid = uuid.uuid4().hex[:12]
+        self.writer.emit(rid, "round_started", {"index": index})
+        exp = ExperimentId.create(f"r{index}")
+        wt_path = self.cfg.workdir_root / exp.uid
+        base = self._ref("HEAD")
+        self.wt.create(exp, base, wt_path)
+        try:
+            hyp = Hypothesis(rid, f"round {index}: improve {self.cfg.target}",
+                             self.cfg.direction, self.cfg.delta_min)
+            # modify target
+            target_path = wt_path / self.cfg.target
+            target_path.write_text(self.mutator(target_path), encoding="utf-8")
+            self._git("add", "-A", cwd=wt_path)
+            self._git("commit", "-qm", f"exp: {hyp.statement}", cwd=wt_path)
+            exp_ref = self._git("rev-parse", "HEAD", cwd=wt_path).stdout.strip()
+
+            # evaluator bundle verification (artifact integrity, D2-A) -- before scope
+            man = build_manifest(wt_path / self.cfg.eval_entry,
+                             exclude=[self.cfg.target])
+            ok = self.integrity.verify(man.bundle_sha256,
+                                       self.baseline_manifest["bundle_sha256"]).ok
+            if not ok:
+                self.writer.emit(rid, "round_completed",
+                                 {"status": "halt", "reason": "evaluator_modified",
+                                  "commit": exp_ref})
+                self._discard(exp, wt_path)
+                return {"round": rid, "decision": "halt", "reason": "evaluator_modified"}
+
+            # post-edit scope verification (committed diff)
+            sc = self.scope.check_diff(self.cfg.repo, base, exp_ref)
+            if not sc.ok:
+                self.writer.emit(rid, "round_completed",
+                                 {"status": "discard", "reason": "scope_violation",
+                                  "violations": sc.violations, "commit": exp_ref})
+                self._discard(exp, wt_path)
+                return {"round": rid, "decision": "discard", "reason": "scope_violation"}
+
+            # evaluation
+            self.writer.emit(rid, "evaluation_started", {"seeds": self.cfg.seeds})
+            if self.cfg.deterministic:
+                cand_runs = [self._run_eval(wt_path, 0), self._run_eval(wt_path, 0)]
+                acc = accept_deterministic(cand_runs, self.baseline_runs[0],
+                                           self.cfg.direction, self.cfg.delta_min)
+            else:
+                cand_runs = [self._run_eval(wt_path, s) for s in range(self.cfg.seeds)]
+                acc = accept_noisy(cand_runs, self.baseline_runs,
+                                   self.cfg.direction, self.cfg.delta_min, self.cfg.epsilon0)
+
+            added, branches = self._diff_stats(base, exp_ref)
+            simp = self.simplicity.evaluate(added, branches, True, acc["G"])
+            accept = acc["accept"] and simp.decision == "keep"
+
+            report = ProvisionalReport(rid, man.bundle_sha256, ok,
+                                       metrics={"G": acc["G"], "cand": cand_runs,
+                                                "baseline": self.baseline_runs,
+                                                "added": added, "branches": branches},
+                                       decision="provisional_keep" if accept else "provisional_discard")
+            self.last_report = report.to_dict()
+
+            if accept:
+                try:
+                    base_ref = self._git("symbolic-ref", "--short", "HEAD").stdout.strip()
+                    if not base_ref:
+                        base_ref = self._git("rev-parse", "--abbrev-ref", "HEAD").stdout.strip()
+                    merged = False
+                    for _ in range(3):
+                        cur = self._ref(base_ref)
+                        try:
+                            AtomicMerge(self.cfg.repo).merge(base_ref, exp_ref, cur, f"keep {rid}")
+                            merged = True
+                            break
+                        except MergeError:
+                            if self._ref(base_ref) == cur:
+                                break
+                            continue
+                    if not merged:
+                        raise MergeError("base moved during merge")
+                    # sync working tree to the updated branch tip (HEAD, never HEAD~1)
+                    self._git("checkout", "-f", base_ref)
+                    self._git("reset", "--hard", base_ref)
+                    self.writer.emit(rid, "round_completed",
+                                     {"status": "keep", "commit": exp_ref,
+                                      "metric": acc["cand_mean"] if "cand_mean" in acc else cand_runs[0],
+                                      "sec": "0ms", "description": hyp.statement,
+                                      "G": acc["G"]})
+                    self._cleanup(exp, wt_path)
+                    return {"round": rid, "decision": "keep", "G": acc["G"],
+                            "commit": exp_ref}
+                except MergeError as e:
+                    self.writer.emit(rid, "round_completed",
+                                     {"status": "discard", "reason": "merge_race",
+                                      "commit": exp_ref, "error": str(e)})
+                    self._discard(exp, wt_path)
+                    return {"round": rid, "decision": "discard", "reason": "merge_race"}
+            else:
+                self.writer.emit(rid, "round_completed",
+                                 {"status": "discard", "commit": exp_ref,
+                                  "metric": cand_runs[0], "sec": "0ms",
+                                  "description": hyp.statement, "G": acc["G"],
+                                  "simplicity": simp.decision})
+                self._discard(exp, wt_path)
+                self.discards += 1
+                return {"round": rid, "decision": "discard", "G": acc["G"],
+                        "simplicity": simp.decision}
+        except (EvalTimeout, MetricParseError) as e:
+            self.writer.emit(rid, "round_interrupted", {"reason": str(e)})
+            self._discard(exp, wt_path)
+            return {"round": rid, "decision": "interrupted", "reason": str(e)}
+        except ProviderUnavailable as e:
+            self.writer.emit(rid, "round_interrupted", {"reason": f"provider: {e}"})
+            self._discard(exp, wt_path)
+            raise
+
+    def _discard(self, exp: ExperimentId, wt_path: Path) -> None:
+        self.wt.remove(wt_path)
+        self.wt.delete_branch(exp)
+
+    def _cleanup(self, exp: ExperimentId, wt_path: Path) -> None:
+        self.wt.remove(wt_path)
+        self.wt.delete_branch(exp)
+
+    # ---- loop ----------------------------------------------------------
+    def run(self) -> dict:
+        plan = self.preflight()
+        if self.cfg.dry_run:
+            return {"dry_run": True, "plan": plan}
+        rounds = []
+        completed = 0
+        while completed < self.cfg.rounds and self.discards < self.cfg.max_discards:
+            if self.supervisor.is_stop_requested():
+                break
+            completed += 1
+            rounds.append(self.run_round(completed))
+            self.ledger.record_round(0.0, 0.0)
+            if self.ledger.exhausted():
+                break
+        return {"dry_run": False, "plan": plan, "rounds": rounds,
+                "budget": {"rounds_used": self.ledger.rounds_used,
+                           "discards": self.discards,
+                           "exhausted": self.ledger.exhausted()},
+                "last_report": self.last_report}

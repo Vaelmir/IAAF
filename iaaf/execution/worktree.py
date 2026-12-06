@@ -7,6 +7,8 @@ import uuid
 from dataclasses import dataclass
 from pathlib import Path
 
+from iaaf.execution.gitutil import run_git
+
 
 @dataclass
 class ExperimentId:
@@ -29,9 +31,8 @@ class WorktreeManager:
     def __init__(self, repo: str | Path) -> None:
         self.repo = Path(repo)
 
-    def _git(self, *args: str) -> subprocess.CompletedProcess:
-        return subprocess.run(["git", "-C", str(self.repo), *args],
-                              capture_output=True, text=True)
+    def _git(self, *args: str):
+        return run_git(self.repo, args)
 
     def create(self, exp: ExperimentId, base_ref: str, path: str | Path) -> Path:
         p = Path(path)

@@ -7,9 +7,12 @@ enforcement needs runtime file-access monitoring or filesystem isolation.
 from __future__ import annotations
 
 import fnmatch
+import os
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
+
+from iaaf.execution.gitutil import run_git
 
 
 @dataclass
@@ -26,10 +29,7 @@ class ScopeValidator:
         return any(fnmatch.fnmatch(name, g) for g in self.allowed)
 
     def check_diff(self, repo: str | Path, base_ref: str, exp_ref: str) -> ScopeResult:
-        res = subprocess.run(
-            ["git", "-C", str(repo), "diff", "--name-only", base_ref, exp_ref],
-            capture_output=True, text=True,
-        )
+        res = run_git(repo, ["diff", "--name-only", base_ref, exp_ref])
         violations = [ln for ln in res.stdout.splitlines() if ln.strip()
                       and not self._allowed(ln.strip())]
         return ScopeResult(ok=not violations, violations=violations)

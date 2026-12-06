@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import signal
 import subprocess
+import tempfile
 import time
 from dataclasses import dataclass
 
@@ -22,6 +23,9 @@ def run_with_timeout(cmd, timeout_s: int, cwd=None,
                      kill_tree: bool = True) -> ProcResult:
     """Run a command with a hard timeout. On timeout, terminate the process tree.
 
+    stdout/stderr are captured via temp files (not pipes) so a grandchild that
+    inherits handles cannot block EOF. stdin is DEVNULL.
+
     Windows: uses taskkill /F /T to kill the whole tree.
     POSIX: uses os.killpg on the child's process group.
     """
@@ -32,23 +36,33 @@ def run_with_timeout(cmd, timeout_s: int, cwd=None,
     else:
         popen_kwargs["start_new_session"] = True
 
-    proc = subprocess.Popen(
-        cmd, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-        text=True, **popen_kwargs,
-    )
+    out = tempfile.TemporaryFile(mode="w+", encoding="utf-8")
+    err = tempfile.TemporaryFile(mode="w+", encoding="utf-8")
     timed_out = False
     try:
-        out, err = proc.communicate(timeout=timeout_s)
-    except subprocess.TimeoutExpired:
-        timed_out = True
-        if kill_tree:
-            _kill_tree(proc)
+        proc = subprocess.Popen(
+            cmd, cwd=cwd, stdout=out, stderr=err,
+            stdin=subprocess.DEVNULL, text=True, **popen_kwargs,
+        )
         try:
-            out, err = proc.communicate(timeout=10)
+            proc.wait(timeout=timeout_s)
         except subprocess.TimeoutExpired:
-            out, err = "", ""
+            timed_out = True
+            if kill_tree:
+                _kill_tree(proc)
+            try:
+                proc.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                pass
+        out.seek(0)
+        err.seek(0)
+        stdout = out.read()
+        stderr = err.read()
+    finally:
+        out.close()
+        err.close()
     elapsed = time.monotonic() - start
-    return ProcResult(proc.returncode, timed_out, out or "", err or "", elapsed)
+    return ProcResult(proc.returncode, timed_out, stdout or "", stderr or "", elapsed)
 
 
 def _kill_tree(proc: subprocess.Popen) -> None:
