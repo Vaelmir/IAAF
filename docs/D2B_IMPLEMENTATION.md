@@ -22,20 +22,17 @@ Status: **broker + provisioning authored; OS identities NOT yet applied; D2-B NO
 - Trusted result delivery: broker-signed results; experiment cannot forge.
 - Independent certification: signature verified with public key only.
 
-## OS-enforced test result (Phase 3.11.2, NTFS C:)
-- `iaaf-exp` read heldout → **Access is denied** (PermissionDenied). ✅
-- `iaaf-eval` read heldout → **IAAF_HELDOUT_SECRET** (allowed). ✅
-- ACLs applied: only `Administrators` + `iaaf-eval`; `iaaf-exp` denied.
-- Identities + dirs **rolled back** (reversible); unrelated config untouched.
+## OS-enforced test result (Phase 3.11.3, persistent, NTFS C:\IAAF_iaaf)
+Identities (persistent): `iaaf-control` (orchestrator/provider, non-admin), `iaaf-eval` (evaluator/heldout/signing), `iaaf-exp` (candidate). Private python copy at C:\IAAF_iaaf\py (Users RX).
+- Candidate as `iaaf-exp`: read heldout **DENIED**, modify evaluator **DENIED**, read signing **DENIED**, modify guardrails **DENIED**, broker admin **DENIED**, child env signing **ABSENT**, is_admin **NO**. ✅
+- Broker as `iaaf-eval`: `ok=True metric=2.0`, signed result written. ✅
+- Exp terminate supervisor (iaaf-eval): taskkill exit 128 → **not terminated**. ✅
+- Control verify signed result: **VERIFY True**. ✅
+Reversible: `scripts/rollback_iaaf.ps1` removes users + C:\IAAF_iaaf.
 
-## Hard constraint discovered
-- `D:` is **exFAT** → NTFS ACLs are a no-op there. Evaluator/held-out storage
-  **must** reside on an NTFS volume (e.g., `C:\IAAF_iaaf`). Code repo may stay on D:.
-
-## Not yet done (D2-B NOT fully claimed)
-- Execution isolation (candidate modify evaluator), supervisor-kill, injection,
-  network, forge tests still pending. D2-B is only **partially** enforced
-  (confidentiality proven); no full claim until all mandatory tests pass.
+## Not yet enforced (limitations)
+- Network restriction, process-injection, reparse/path-escape not yet tested/enforced.
+- D2-B is enforced for confidentiality, evaluator/guardrail/signing integrity, non-admin candidate, supervisor survival, trusted result delivery. No claim beyond tested controls.
 
 ## Preserved
 D2-A disclosures; atomic Git CAS; external-anchor fail-closed; mock-vs-real labels.
