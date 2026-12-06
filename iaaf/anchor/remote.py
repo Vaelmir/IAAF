@@ -86,7 +86,12 @@ class HttpRemoteAnchor(Anchor):
             last_event_id=rc["last_event_id"], events_hash=rc["events_hash"],
             prev_hash=rc["prev_hash"], hash=rc["checkpoint_hash"], is_mock=False,
         )
-        receipt = Receipt(**rc)
+        receipt = Receipt(
+            anchor_id=rc["anchor_id"], seq=rc["seq"],
+            checkpoint_hash=rc["checkpoint_hash"], prev_hash=rc["prev_hash"],
+            ts=rc["ts"], signature=rc["signature"],
+            is_mock=rc.get("is_mock", False), key_id=rc.get("key_id", ""),
+        )
         # Client verifies the server's signature with the public key only.
         from iaaf.anchor.receipt import verify_receipt
         pk = bytes.fromhex(self.cfg.public_key_hex) if self.cfg.public_key_hex else None
