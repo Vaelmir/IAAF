@@ -107,6 +107,23 @@ def cmd_providers(args) -> int:
     return EXIT_OK
 
 
+def cmd_anchor(args) -> int:
+    from iaaf.anchor.local_mock import LocalMockAnchor
+    from iaaf.anchor import anchor_events, verify_anchored
+    anchor = LocalMockAnchor(args.anchor_dir)
+    events = Path(args.repo) / ".iaaf" / "events.jsonl"
+    if args.action == "submit":
+        cp = anchor_events(anchor, events)
+        print(json.dumps({"submitted": cp.to_dict(), "mock": True}, indent=2))
+        return EXIT_OK
+    # verify
+    cp = anchor.latest()
+    ok = verify_anchored(anchor, cp, events)
+    print(json.dumps({"checkpoint": cp.to_dict(), "events_match": ok,
+                      "mock": True}, indent=2))
+    return EXIT_OK if ok else EXIT_INTEGRITY
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="iaaf", description="IAAF autonomous experimentation (D2-A provisional).",
                                 epilog=EPILOG, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -135,6 +152,12 @@ def build_parser() -> argparse.ArgumentParser:
     sp = sub.add_parser("providers", help="discover configured providers")
     sp.add_argument("--config", default=None, help="JSON file of provider configs")
     sp.set_defaults(func=cmd_providers)
+
+    sp = sub.add_parser("anchor", help="submit/verify audit anchor (MOCK)")
+    sp.add_argument("--repo", default=".")
+    sp.add_argument("--anchor-dir", default=".iaaf/anchor")
+    sp.add_argument("action", choices=["submit", "verify"])
+    sp.set_defaults(func=cmd_anchor)
 
     sp = sub.add_parser("status", help="summarize events.jsonl")
     sp.add_argument("--repo", default=".")
