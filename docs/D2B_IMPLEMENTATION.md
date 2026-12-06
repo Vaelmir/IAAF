@@ -69,3 +69,10 @@ D2-A disclosures; atomic Git CAS; external-anchor fail-closed; mock-vs-real labe
 - BUT candidate read D:\\IAAF source, .git\\config, control\\VERSION, heldout secret, signing seed -> AppContainer inherits the launching Administrator token; no filesystem restriction.
 - Required: launch under a restricted/LPAC token as non-admin (iaaf-exp) and grant only work; AppContainer alone is insufficient with an admin parent.
 - D2-B NOT established; D: exposure remains.
+
+## Phase 3.11.10 - VM candidate isolation (Windows Sandbox) - BLOCKED on feature
+- Host: Win11 Pro 24H2 build 26100; Hyper-V present, hypervisor=True; RAM 15.9GB; C free 21.4GB.
+- Windows Sandbox: Containers-DisposableClientVM **Disabled**; WindowsSandbox.exe absent -> requires feature enable + reboot (not forced).
+- Implemented host-side (tested): iaaf/vm/exchange.py (untrusted artifact validation: name/type/reparse/size/unexpected/hash), iaaf/vm/sandbox.py (.wsb disables networking/clipboard/vGPU/device redirection; maps ONLY disposable exchange; never D: or D:\\Projects), launcher fails closed if sandbox absent.
+- Candidate no longer runs as host iaaf-exp; exchange is the only writable surface.
+- D2-B NOT established (guest unavailable). Real Kimi-through-VM test pending sandbox enablement.

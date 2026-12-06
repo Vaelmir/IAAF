@@ -1,0 +1,1 @@
+"""VM-based candidate isolation (Windows Sandbox host side)."""
