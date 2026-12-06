@@ -39,8 +39,10 @@ Ran as `iaaf-exp` against D: (exFAT):
 - read source **ALLOWED**, read `.git/config` **ALLOWED**, read `.git/HEAD` **ALLOWED**, read refs **ALLOWED**, create in `.git` **ALLOWED**, create in repo root **ALLOWED**; C: heldout **DENIED**.
 **Conclusion: D2-B control-plane integrity is NOT established** — exFAT has no ACLs, so `iaaf-exp` can read/modify the dev repo and Git metadata. Required closure: run the control plane from a protected NTFS deployment and launch candidate code in an AppContainer/LPAC that only permits `C:\IAAF_iaaf\work` (volume-independent). Broker now rejects worktrees outside `C:\IAAF_iaaf\work` and reparse points. D2-B remains **partial**.
 
-## Phase 3.11.4 — supervisor protection gap (OPEN)
-- Supervisor ran as `iaaf-eval`; `iaaf-exp` `taskkill /F /PID` returned **exit 0** and the supervisor process was **terminated** (alive=False). Supervisor protection is **NOT enforced** — a restricted experiment identity can terminate the trusted supervisor. Required closure: run supervisor as a protected service identity with a DACL that denies `iaaf-exp` PROCESS_TERMINATE, or use a service PID not reachable by the experiment token.
+## Phase 3.11.5 — trusted deployment + supervisor service (PARTIAL)
+- Trusted runtime deployed to `C:\IAAF_iaaf\control` (NTFS), ACL: Admins F, iaaf-control F, iaaf-eval RX, iaaf-supervisor RX, **iaaf-exp none**; VERSION records `commit=183bba8…`. D:\IAAF remains dev-only.
+- Supervisor service `iaaf-supervisor` created with **restricted service DACL** (sdset): only SYSTEM+Admins full; Users query only. `iaaf-exp` `sc stop` → **OpenService FAILED 5 (Access denied)** ✅.
+- Still OPEN: service needs a proper service host (SCM start 1053) to run as SYSTEM; process-object DACL (PROCESS_TERMINATE/VM_WRITE/CREATE_THREAD) protection untested; AppContainer/LPAC candidate launch not yet implemented (D: exFAT still readable by iaaf-exp); network/injection/hard-link tests pending. **D2-B NOT established.**
 
 ## Preserved
 D2-A disclosures; atomic Git CAS; external-anchor fail-closed; mock-vs-real labels.
