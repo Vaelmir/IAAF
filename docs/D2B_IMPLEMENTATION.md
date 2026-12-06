@@ -56,3 +56,10 @@ D2-A disclosures; atomic Git CAS; external-anchor fail-closed; mock-vs-real labe
 - Compiled scripts/supervisor_service.cs -> C:\IAAF_iaaf\iaaf-supervisor.exe (ServiceBase host, OnStart returns via background thread).
 - Service iaaf-supervisor created with restricted service DACL; obj= NT SERVICE\\iaaf-supervisor. Start fails with error 87 (ERROR_INVALID_PARAMETER) even as LocalSystem. Supervisor NOT operational; process-object DACL untested.
 - AppContainer launcher source not compiled/tested. D: exFAT still readable by iaaf-exp. D2-B NOT established.
+
+## Phase 3.11.8 - native supervisor OPERATIONAL; AppContainer blocked
+- Root cause of error 87: malformed sc create config (token passing), NOT account/CLR. Recreated via New-Service.
+- Native C++ probe (scripts/supervisor_probe.cpp) compiled with g++ -> RUNNING/STOPPED cleanly (START_PENDING->RUNNING->STOP_PENDING->STOPPED logged).
+- Real iaaf-supervisor (C:\IAAF_iaaf\iaaf-supervisor.exe) recreated via New-Service -> RUNNING under NT SERVICE\\iaaf-supervisor, sdset restricted SID. iaaf-exp taskkill -> Access denied; process ALIVE.
+- AppContainer launcher (scripts/appcontainer_probe.cpp) compiled, but CreateAppContainerProfile not resolvable (kernel32/kernelbase) in this environment -> AppContainer candidate isolation BLOCKED. D: exFAT exposure remains.
+- D2-B NOT established.
