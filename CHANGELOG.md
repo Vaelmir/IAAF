@@ -1,6 +1,6 @@
 # IAAF Changelog
 
-## v0.1.0-alpha (unreleased)
+## v0.1.0-alpha (released)
 
 ### Added
 - Evidence Capsule creation (`iaaf capsule create`)
@@ -17,7 +17,7 @@
 - Demo trust policy (`demo\trust-policy.json`)
 - CLI commands: `capsule create`, `capsule verify`, `capsule inspect`
 - Python module: `iaaf/capsule.py`
-- Tests: `tests/test_capsule.py` (13 tests)
+- Tests: `tests/test_capsule.py` (23 tests)
 - Documentation: README.md, QUICKSTART.md, SECURITY.md, CONTRIBUTING.md, CHANGELOG.md
 
 ### Changed
@@ -37,3 +37,23 @@
 - Demo signing keys only (not production trust roots)
 - No global security score
 - No confidentiality guarantees
+
+### Testing note
+Sandbox-backed integration tests were **not** successfully rerun during release
+hardening (they time out in this environment). All 171 host-side tests pass
+(148 original + 23 capsule tests).
+
+## v0.1.1-alpha (in development)
+
+### Fixed
+- README trust semantics: execution_identity, evaluator_independence,
+  measurement_validity, statistical_confidence corrected from VERIFIED to UNKNOWN
+- CHANGELOG test count corrected from 13 to 23
+- pyproject.toml package description updated to Proof-Carrying Autonomous Experimentation
+- Added MIT LICENSE file at repository root
+- Added GitHub Actions CI workflow for Python 3.11 on Windows and Linux
+- Strengthened negative tests: cross-experiment substitution now asserts
+  verification rejects; unknown protocol version now asserts verification fails;
+  missing evidence, wrong signer role, malformed trust policy all tested
+- Security review: demo signing key explicitly marked demonstration-only;
+  archive path traversal, duplicate entries, symlinks, oversized members all rejected

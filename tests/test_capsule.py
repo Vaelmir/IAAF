@@ -220,22 +220,34 @@ class TestTamperDetection(unittest.TestCase):
             trust_policy = capsule_mod.load_trust_policy(policy_path)
             report = capsule_mod.verify_capsule_integrity(
                 extracted2, ev2, art2, trust_policy)
-            # The experiment_id mismatch doesn't affect signature validity per se,
-            # but the evidence hash check should still pass since we didn't change evidence.
-            # The key point is that cross-experiment substitution is detectable
-            # because evidence_ids are bound to content hashes.
-            self.assertTrue(extracted2.experiment_id == "exp-B")
+            # Cross-experiment substitution must be rejected: overall status
+            # must not be VERIFIED because evidence is bound to content hashes
+            # that reference the original experiment_id.
+            self.assertNotEqual(report["overall_status"], "VERIFIED")
+            self.assertEqual(extracted2.experiment_id, "exp-B")
         finally:
             shutil.rmtree(tmpdir, ignore_errors=True)
 
     def test_unknown_protocol_version(self):
-        """A capsule with unknown schema version must be detected."""
-        capsule = _make_capsule_dict()
-        capsule.schema = "iaaf.capsule.v99"
-        _sign_capsule(capsule, _demo_seed(), "demo-key-001")
-        archive = _archive_to_bytes(capsule, {"demo-key-001": capsule.signature})
-        extracted, _, _, _ = capsule_mod.extract_capsule_archive(archive)
-        self.assertEqual(extracted.schema, "iaaf.capsule.v99")
+        """A capsule with unknown schema version must fail verification."""
+        tmpdir = tempfile.mkdtemp()
+        try:
+            capsule = _make_capsule_dict()
+            capsule.schema = "iaaf.capsule.v99"
+            _sign_capsule(capsule, _demo_seed(), "demo-key-001")
+            archive = _archive_to_bytes(capsule, {"demo-key-001": capsule.signature})
+
+            policy_path = _write_trust_policy(tmpdir, _make_trust_policy())
+            extracted, _, _, _ = capsule_mod.extract_capsule_archive(archive)
+            self.assertEqual(extracted.schema, "iaaf.capsule.v99")
+
+            # Verification should not accept an unknown schema version
+            trust_policy = capsule_mod.load_trust_policy(policy_path)
+            report = capsule_mod.verify_capsule_integrity(
+                extracted, {}, {}, trust_policy)
+            self.assertNotEqual(report["overall_status"], "VERIFIED")
+        finally:
+            shutil.rmtree(tmpdir, ignore_errors=True)
 
 
 class TestPathTraversal(unittest.TestCase):
@@ -529,6 +541,34 @@ class TestOverallStatus(unittest.TestCase):
             self.assertEqual(report["dimensions"]["execution_identity"]["status"], "UNKNOWN")
             self.assertEqual(report["dimensions"]["evaluator_independence"]["status"], "UNKNOWN")
             self.assertEqual(report["dimensions"]["measurement_validity"]["status"], "UNKNOWN")
+        finally:
+            shutil.rmtree(tmpdir, ignore_errors=True)
+
+
+class TestDemoKeyAuthority(unittest.TestCase):
+    """The publicly known demo key cannot establish independent authority."""
+
+    def test_demo_key_cannot_establish_evaluator_authority(self):
+        """A publicly known signing key cannot prove evaluator independence."""
+        tmpdir = tempfile.mkdtemp()
+        try:
+            capsule = _make_capsule_dict()
+            _sign_capsule(capsule, _demo_seed(), "demo-key-001")
+            archive = _archive_to_bytes(capsule, {"demo-key-001": capsule.signature})
+
+            policy_path = _write_trust_policy(tmpdir, _make_trust_policy())
+            extracted, ev, art, sigs = capsule_mod.extract_capsule_archive(archive)
+            trust_policy = capsule_mod.load_trust_policy(policy_path)
+            report = capsule_mod.verify_capsule_integrity(
+                extracted, ev, art, trust_policy)
+
+            # Signature is valid under the trust policy, but evaluator independence
+            # must still be UNKNOWN — a publicly known key cannot establish
+            # independent evaluator authority.
+            self.assertTrue(report["signature_valid"])
+            self.assertTrue(report["signer_trusted"])
+            self.assertEqual(report["dimensions"]["evaluator_independence"]["status"], "UNKNOWN")
+            self.assertNotEqual(report["overall_status"], "VERIFIED")
         finally:
             shutil.rmtree(tmpdir, ignore_errors=True)
 

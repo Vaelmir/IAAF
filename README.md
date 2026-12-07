@@ -12,11 +12,13 @@ signed, offline-verifiable package that binds together:
 
 - What was authorized (charter + grant)
 - What was hypothesized (with falsifier)
-- What actually executed (execution identity + source provenance)
-- What was observed (witness attestation + observations)
-- What was measured (evaluator attestation + metrics)
 - What was produced (artifact manifest + SHA-256 hashes)
 - What conclusions the evidence supports (claim-specific assurance verdicts)
+
+In v0.1.0-alpha, the capsule does **not** yet contain independent witness
+observations or independent evaluator attestations. Execution identity,
+evaluator independence, and measurement validity claims are therefore
+UNKNOWN — they are self-reported by the experiment, not independently observed.
 
 A third party can verify a capsule offline, without trusting the original AI,
 orchestrator, or user interface.
@@ -75,22 +77,32 @@ Roles:        capsule-signer, evaluator
 Artifacts:    VALID
 Evidence:     VALID
 
-Overall Status: VERIFIED
+Overall Status: UNKNOWN
 
 Per-Dimension Assurance:
 ----------------------------------------
-  authorization_validity              VERIFIED
-  source_provenance                   VERIFIED
-  execution_identity                  VERIFIED
-  execution_isolation                 UNKNOWN  (No independent execution witness in v0.1.0-alpha)
+  authorization_validity              UNKNOWN  (No independent authorization witness in v0.1; grant self-reported)
+  source_provenance                   UNKNOWN  (No independent source witness in v0.1; provenance self-reported)
+  execution_identity                  UNKNOWN  (No independent execution witness in v0.1; identity claim not independently observed)
+  execution_isolation                 UNKNOWN  (No independent execution witness in v0.1; isolation not independently observed)
   confidentiality                     UNKNOWN  (Confidentiality not claimed in v0.1)
-  artifact_integrity                  VERIFIED
-  evaluator_independence              VERIFIED
-  measurement_validity                VERIFIED
-  statistical_confidence              VERIFIED
-  reproducibility                     UNKNOWN  (No cross-backend replication in v0.1.0-alpha)
-  witness_trustworthiness             UNKNOWN  (No independent witness in v0.1.0-alpha)
+  artifact_integrity                  VERIFIED  (Verifies artifact integrity only, not execution correctness)
+  evaluator_independence              UNKNOWN  (No independent evaluator witness in v0.1; evaluator integrity not independently established)
+  measurement_validity                UNKNOWN  (No independent evaluator witness in v0.1; measurement not independently observed)
+  statistical_confidence              UNKNOWN  (No independent statistics witness in v0.1; confidence not independently established)
+  reproducibility                     UNKNOWN  (No cross-backend replication in v0.1)
+  witness_trustworthiness             UNKNOWN  (No independent witness in v0.1)
 ```
+
+**What this output means:**
+
+- **Capsule integrity:** VERIFIED — the capsule's artifact hashes match its manifest and its Ed25519 signature is valid under the supplied trust policy.
+- **Signature validity:** VALID — the signer (demo-key-001) is trusted in the trust policy.
+- **Execution identity:** UNKNOWN — the capsule contains a claim about what executed, but no independent witness observed the runtime.
+- **Evaluator independence:** UNKNOWN — no independent evaluator attested to the measurement.
+- **Measurement validity:** UNKNOWN — the metric value is self-reported and not independently observed.
+
+A valid capsule signature proves the signer possessed the key and saw the data — it does **not** prove the underlying execution was correct or isolated.
 
 ## CLI Reference
 
@@ -145,7 +157,7 @@ See `SECURITY.md` for the security policy and vulnerability reporting.
 
 ## License
 
-See `LICENSE` (preserved from existing repository).
+MIT — see `LICENSE`.
 
 ## Roadmap
 

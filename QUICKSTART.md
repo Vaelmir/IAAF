@@ -30,7 +30,7 @@ The demo experiment is at `demo\example-experiment\`. It contains:
 - `target.py` — the code under test (deterministic metric function)
 - `eval.py` — the evaluator that measures the target
 - `experiment.json` — experiment metadata, claims, assurance verdicts
-- `evidence/` — execution identity, source provenance, evaluator attestation
+- `evidence/` — execution identity, source provenance, evaluator attestation (self-reported, not independently verified)
 - `artifacts/result.json` — the experiment output
 
 ## Step 3: Create an Evidence Capsule
@@ -60,8 +60,9 @@ py -m iaaf.cli capsule verify demo\example.iaaf -p demo\trust-policy.json
 ```
 
 You should see an assurance report with per-dimension statuses. The overall
-status will be VERIFIED if the signature is valid, the signer is trusted, and
-all artifact hashes match.
+status will be UNKNOWN because execution identity, evaluator independence,
+and measurement validity are not independently verified in v0.1 — only
+artifact integrity and signature validity can be VERIFIED.
 
 ## Step 5: Inspect the capsule
 
