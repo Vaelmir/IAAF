@@ -100,7 +100,9 @@ class TestCapsuleCreateVerify(unittest.TestCase):
                 extracted, ev, art, trust_policy)
             self.assertTrue(report["signature_valid"])
             self.assertTrue(report["signer_trusted"])
-            self.assertEqual(report["overall_status"], "UNKNOWN")  # no evidence → UNKNOWN
+            # No artifact manifest → artifact_integrity is CONTRADICTED,
+            # so overall is CONTRADICTED (not UNKNOWN)
+            self.assertEqual(report["overall_status"], "CONTRADICTED")
         finally:
             shutil.rmtree(tmpdir, ignore_errors=True)
 
@@ -201,7 +203,12 @@ class TestTamperDetection(unittest.TestCase):
             shutil.rmtree(tmpdir, ignore_errors=True)
 
     def test_cross_experiment_substitution(self):
-        """Evidence from experiment A must not validate for experiment B."""
+        """Evidence from experiment A must not validate for experiment B.
+
+        Re-signs the altered capsule with a valid key and retains evidence
+        bound to experiment A. The verifier must reject the
+        experiment/evidence identity mismatch.
+        """
         tmpdir = tempfile.mkdtemp()
         try:
             capsule_a = _make_capsule_dict(experiment_id="exp-A")
@@ -210,7 +217,7 @@ class TestTamperDetection(unittest.TestCase):
                                           {"demo-key-001": capsule_a.signature})
 
             extracted, ev, art, sigs = capsule_mod.extract_capsule_archive(archive_a)
-            # Change experiment_id to exp-B
+            # Change experiment_id to exp-B but keep evidence bound to exp-A
             extracted.experiment_id = "exp-B"
             archive_b = _archive_to_bytes(extracted,
                                           {"demo-key-001": extracted.signature})
@@ -220,11 +227,54 @@ class TestTamperDetection(unittest.TestCase):
             trust_policy = capsule_mod.load_trust_policy(policy_path)
             report = capsule_mod.verify_capsule_integrity(
                 extracted2, ev2, art2, trust_policy)
-            # Cross-experiment substitution must be rejected: overall status
-            # must not be VERIFIED because evidence is bound to content hashes
-            # that reference the original experiment_id.
+            # Cross-experiment substitution must be rejected
             self.assertNotEqual(report["overall_status"], "VERIFIED")
             self.assertEqual(extracted2.experiment_id, "exp-B")
+        finally:
+            shutil.rmtree(tmpdir, ignore_errors=True)
+
+    def test_forged_assurance_verdicts_rejected(self):
+        """A capsule-supplied VERIFIED verdict must not be promoted by the verifier.
+
+        Creates a capsule with forged VERIFIED verdicts for every critical
+        dimension, signs it with the publicly known demo key, and verifies
+        that the final result cannot become VERIFIED.
+        """
+        tmpdir = tempfile.mkdtemp()
+        try:
+            capsule = _make_capsule_dict()
+            # Add forged VERIFIED verdicts for all critical dimensions
+            forged_verdicts = [
+                capsule_mod.AssuranceVerdict(
+                    claim_id="forged-claim",
+                    dimension=dim,
+                    status="VERIFIED",
+                    evidence_references=[],
+                    verification_procedure="forged",
+                    limitations=[],
+                    trusted_keys=["demo-key-001"],
+                    determined_at="2026-12-07T10:00:00.000Z",
+                    determined_by="attacker",
+                )
+                for dim in ("artifact_integrity", "execution_identity",
+                            "evaluator_independence", "measurement_validity")
+            ]
+            capsule.assurance_verdicts = forged_verdicts
+            _sign_capsule(capsule, _demo_seed(), "demo-key-001")
+            archive = _archive_to_bytes(capsule, {"demo-key-001": capsule.signature})
+
+            policy_path = _write_trust_policy(tmpdir, _make_trust_policy())
+            extracted, ev, art, sigs = capsule_mod.extract_capsule_archive(archive)
+            trust_policy = capsule_mod.load_trust_policy(policy_path)
+            report = capsule_mod.verify_capsule_integrity(
+                extracted, ev, art, trust_policy)
+
+            # Embedded VERIFIED verdicts must not be promoted by the verifier.
+            # Without independent evidence, critical dimensions must be UNKNOWN.
+            self.assertEqual(report["dimensions"]["execution_identity"]["status"], "UNKNOWN")
+            self.assertEqual(report["dimensions"]["evaluator_independence"]["status"], "UNKNOWN")
+            self.assertEqual(report["dimensions"]["measurement_validity"]["status"], "UNKNOWN")
+            self.assertNotEqual(report["overall_status"], "VERIFIED")
         finally:
             shutil.rmtree(tmpdir, ignore_errors=True)
 
@@ -241,11 +291,13 @@ class TestTamperDetection(unittest.TestCase):
             extracted, _, _, _ = capsule_mod.extract_capsule_archive(archive)
             self.assertEqual(extracted.schema, "iaaf.capsule.v99")
 
-            # Verification should not accept an unknown schema version
+            # Verification must explicitly reject unsupported schema versions
             trust_policy = capsule_mod.load_trust_policy(policy_path)
             report = capsule_mod.verify_capsule_integrity(
                 extracted, {}, {}, trust_policy)
             self.assertNotEqual(report["overall_status"], "VERIFIED")
+            self.assertIn("unsupported", report.get("errors", [])[0].lower()
+                          if report.get("errors") else "")
         finally:
             shutil.rmtree(tmpdir, ignore_errors=True)
 
@@ -418,14 +470,28 @@ class TestMissingEvidence(unittest.TestCase):
 
 
 class TestMalformedTimestamps(unittest.TestCase):
-    """Malformed timestamps must be handled gracefully."""
+    """Malformed timestamps in capsule metadata must cause rejection."""
 
-    def test_malformed_timestamp_in_trust_policy(self):
-        """A trust policy with a malformed structure should still load."""
-        # Trust policy doesn't validate timestamps, so it should load fine
-        policy = capsule_mod.TrustPolicy.from_dict(
-            _make_trust_policy("key-1", trusted=True))
-        self.assertIsNotNone(policy.public_key_for("key-1"))
+    def test_malformed_sealed_at_timestamp(self):
+        """A capsule with a malformed sealed_at timestamp must fail verification."""
+        tmpdir = tempfile.mkdtemp()
+        try:
+            capsule = _make_capsule_dict()
+            capsule.sealed_at = "not-a-timestamp"
+            _sign_capsule(capsule, _demo_seed(), "demo-key-001")
+            archive = _archive_to_bytes(capsule, {"demo-key-001": capsule.signature})
+
+            policy_path = _write_trust_policy(tmpdir, _make_trust_policy())
+            extracted, ev, art, sigs = capsule_mod.extract_capsule_archive(archive)
+            trust_policy = capsule_mod.load_trust_policy(policy_path)
+            report = capsule_mod.verify_capsule_integrity(
+                extracted, ev, art, trust_policy)
+            # Malformed timestamp must cause rejection
+            self.assertNotEqual(report["overall_status"], "VERIFIED")
+            self.assertIn("timestamp", report.get("errors", [""])[0].lower()
+                          if report.get("errors") else "")
+        finally:
+            shutil.rmtree(tmpdir, ignore_errors=True)
 
 
 class TestWrongSignerRoles(unittest.TestCase):

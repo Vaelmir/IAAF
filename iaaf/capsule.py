@@ -417,12 +417,25 @@ def _archive_name_for(path: Path) -> str:
 
 
 def _is_safe_archive_name(name: str) -> bool:
-    """Reject path traversal, absolute paths, symlinks, etc."""
-    if not name or name.startswith("/") or name.startswith("\\"):
+    """Reject path traversal, absolute paths, drive-qualified paths, UNC paths,
+    symlinks, and other unsafe archive member names."""
+    if not name:
         return False
-    if ".." in name.split("/") or ".." in name.split("\\"):
+    # Reject absolute paths
+    if name.startswith("/") or name.startswith("\\"):
         return False
+    # Reject Windows drive-qualified paths (e.g. C:\foo)
+    if len(name) >= 2 and name[1] == ":":
+        return False
+    # Reject UNC paths (e.g. \\server\share)
+    if name.startswith("\\\\"):
+        return False
+    # Reject tilde-prefixed paths
     if name.startswith("~"):
+        return False
+    # Reject path traversal (use forward-slash normalization)
+    parts = name.replace("\\", "/").split("/")
+    if ".." in parts:
         return False
     return True
 
@@ -496,6 +509,12 @@ def extract_capsule_archive(data: bytes) -> tuple[Capsule, dict[str, bytes], dic
     with zipfile.ZipFile(bio, "r") as zf:
         names = zf.namelist()
 
+        # Reject excessive member count
+        MAX_MEMBER_COUNT = 1000
+        if len(names) > MAX_MEMBER_COUNT:
+            raise ValueError(
+                f"too many archive members: {len(names)} (max {MAX_MEMBER_COUNT})")
+
         # Validate all names
         for n in names:
             if not _is_safe_archive_name(n):
@@ -510,11 +529,23 @@ def extract_capsule_archive(data: bytes) -> tuple[Capsule, dict[str, bytes], dic
             dupes = [n for n in names if names.count(n) > 1]
             raise ValueError(f"duplicate archive members: {sorted(set(dupes))}")
 
+        # Reject excessive per-member size
         MAX_MEMBER_BYTES = 50 * 1024 * 1024  # 50 MB per member
+        MAX_TOTAL_BYTES = 200 * 1024 * 1024  # 200 MB total uncompressed
+        MAX_COMPRESSION_RATIO = 100  # reject zip bombs
+        total_uncompressed = 0
         for n in names:
             zi = zf.getinfo(n)
             if zi.file_size > MAX_MEMBER_BYTES:
                 raise ValueError(f"oversized archive member: {n} ({zi.file_size} bytes)")
+            total_uncompressed += zi.file_size
+            # Compression ratio check: compressed size vs uncompressed size
+            if zi.compress_size > 0 and zi.file_size / zi.compress_size > MAX_COMPRESSION_RATIO:
+                raise ValueError(f"excessive compression ratio for member: {n}")
+        if total_uncompressed > MAX_TOTAL_BYTES:
+            raise ValueError(
+                f"total uncompressed size exceeds limit: {total_uncompressed} bytes "
+                f"(max {MAX_TOTAL_BYTES})")
 
         # Read capsule.json
         if "capsule.json" not in names:
@@ -568,15 +599,42 @@ def verify_capsule_integrity(capsule: Capsule, evidence_files: dict[str, bytes],
         "disclaimer": capsule.disclaimer,
     }
 
+    # Reject unsupported schema versions explicitly
+    if capsule.schema != "iaaf.capsule.v1":
+        report["errors"].append(
+            f"unsupported capsule schema version: {capsule.schema}")
+        return report
+
+    # Validate timestamps
+    import re
+    _ISO8601_RE = re.compile(
+        r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})$"
+    )
+    for ts_field in ("sealed_at",):
+        ts = getattr(capsule, ts_field, None)
+        if ts is not None and not _ISO8601_RE.match(ts):
+            report["errors"].append(
+                f"malformed timestamp in {ts_field}: {ts}")
+            return report
+
     # 1. Verify signature
     public_key = trust_policy.public_key_for(capsule.key_id)
     if public_key is None:
         report["errors"].append(
             f"signer key {capsule.key_id} not found or not trusted in policy")
         report["signer_trusted"] = False
+        report["signer_roles"] = []
     else:
         report["signer_trusted"] = True
         report["signer_roles"] = trust_policy.roles_for(capsule.key_id)
+        # Enforce signer role: the capsule signer MUST have the
+        # "capsule-signer" role. A key trusted only as an evaluator
+        # must not be accepted as a capsule signer.
+        if "capsule-signer" not in report["signer_roles"]:
+            report["errors"].append(
+                f"signer key {capsule.key_id} lacks required role 'capsule-signer'; "
+                f"has {report['signer_roles']}")
+            report["signer_trusted"] = False
         # Verify over capsule dict WITHOUT the signature field
         signing_dict = {k: v for k, v in capsule.to_dict().items() if k != "signature"}
         if _verify(public_key, capsule.signature,
@@ -613,7 +671,9 @@ def verify_capsule_integrity(capsule: Capsule, evidence_files: dict[str, bytes],
                 all_valid = False
         report["artifacts_valid"] = all_valid
     else:
-        report["artifacts_valid"] = True  # no manifest to check against
+        # No artifact manifest: we cannot verify artifact integrity
+        # without something to compare against. Fail closed.
+        report["artifacts_valid"] = False
         report["errors"].append("no artifact manifest found in capsule")
 
     # 3. Verify evidence objects (content hashes match evidence_ids)
@@ -674,19 +734,14 @@ def _compute_dimension_status(dim: str, capsule: Capsule,
     """Compute assurance status for a single dimension."""
     result = {"status": "UNKNOWN", "evidence": [], "limitations": []}
 
-    # Find matching assurance verdicts
-    matching = [v for v in capsule.assurance_verdicts if v.dimension == dim]
-    if matching:
-        # Use the strongest verdict (VERIFIED > INFERRED > UNKNOWN > BLOCKED > CONTRADICTED)
-        strength = {"VERIFIED": 5, "INFERRED": 4, "UNKNOWN": 3,
-                    "BLOCKED": 2, "CONTRADICTED": 1}
-        best = max(matching, key=lambda v: strength.get(v.status, 0))
-        result["status"] = best.status
-        result["evidence"] = best.evidence_references
-        result["limitations"] = best.limitations
-        return result
+    # NOTE: assurance_verdicts embedded in the capsule are treated as
+    # assertions by the capsule author, NOT as independently verified facts.
+    # The verifier must not promote a capsule-supplied VERIFIED verdict into
+    # its own conclusion without independently verifying the supporting
+    # evidence and authority. Embedded verdicts are recorded for transparency
+    # but do not influence the dimension status computed below.
 
-    # Fallback: derive from report fields
+    # Derive status from independently verified evidence only.
     # Find artifact manifest by schema
     artifact_manifest = None
     for ev_obj in capsule.evidence_objects.values():

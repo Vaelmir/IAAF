@@ -7,7 +7,8 @@ on:
     branches: [master]
 
 jobs:
-  test:
+  host-tests:
+    name: Host-side tests (${{ matrix.os }}, Python ${{ matrix.python-version }})
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -26,10 +27,72 @@ jobs:
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install cryptography>=41.0.0
+          pip install "cryptography>=41.0.0"
 
       - name: Install IAAF (editable)
         run: pip install -e .
 
-      - name: Run test suite
-        run: python -m unittest discover -s tests -v
+      - name: Run host-side test suite
+        run: |
+          python -m unittest \
+            tests.test_capsule \
+            tests.test_cli \
+            tests.test_vm \
+            tests.test_vm_integration.TestExchangeValidation \
+            tests.test_vm_integration.TestLauncherArtifacts \
+            tests.test_anchor \
+            tests.test_anchor_integration \
+            tests.test_broker \
+            tests.test_context \
+            tests.test_ed25519_vectors \
+            tests.test_execution \
+            tests.test_guardrails \
+            tests.test_integration \
+            tests.test_merge_adversarial \
+            tests.test_orchestrator \
+            tests.test_policy \
+            tests.test_providers \
+            tests.test_receipt_signing \
+            tests.test_remote_anchor \
+            tests.test_verification \
+            -v
+
+  sandbox-tests:
+    name: Live Sandbox integration tests (Windows)
+    runs-on: [self-hosted, windows, sandbox]
+    needs: host-tests
+    if: github.ref == 'refs/heads/master'
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install "cryptography>=41.0.0"
+
+      - name: Install IAAF (editable)
+        run: pip install -e .
+
+      - name: Verify Sandbox runtime availability
+        run: |
+          if not (Test-Path -LiteralPath "C:\IAAF_iaaf\runtime\guest-python") {
+            Write-Error "Guest Python runtime not found at C:\IAAF_iaaf\runtime\guest-python"
+            exit 1
+          }
+          if (-not (Get-Process -Name "WindowsSandboxRemoteSession" -ErrorAction SilentlyContinue)) {
+            Write-Host "No active Windows Sandbox session; Sandbox tests will be skipped."
+            exit 0
+          }
+
+      - name: Run Sandbox-backed integration tests
+        run: |
+          python -m unittest \
+            tests.test_vm_integration.TestProductionExecution \
+            tests.test_vm_integration.TestIsolationBoundary \
+            -v

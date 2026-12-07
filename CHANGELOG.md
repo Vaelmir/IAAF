@@ -43,7 +43,7 @@ Sandbox-backed integration tests were **not** successfully rerun during release
 hardening (they time out in this environment). All 171 host-side tests pass
 (148 original + 23 capsule tests).
 
-## v0.1.1-alpha (in development)
+## v0.1.1-alpha (released)
 
 ### Fixed
 - README trust semantics: execution_identity, evaluator_independence,
@@ -57,3 +57,39 @@ hardening (they time out in this environment). All 171 host-side tests pass
   missing evidence, wrong signer role, malformed trust policy all tested
 - Security review: demo signing key explicitly marked demonstration-only;
   archive path traversal, duplicate entries, symlinks, oversized members all rejected
+
+### Testing note
+Host-side tests: 172 pass (148 original + 24 capsule tests).
+Sandbox-backed tests not rerun during release hardening.
+
+## v0.1.2-alpha (released)
+
+### Fixed
+- **Critical: Self-attested verdict promotion removed.** Capsule-supplied
+  AssuranceVerdicts are treated as assertions, not verified facts. The verifier
+  no longer promotes embedded VERIFIED verdicts for execution_identity,
+  evaluator_independence, measurement_validity, etc.
+- **Critical: Signer role enforced.** The capsule signing key MUST have the
+  `capsule-signer` role. A key trusted only as an evaluator is rejected.
+- **Critical: Missing artifact manifest.** `artifact_integrity` is CONTRADICTED
+  (not VERIFIED) when no artifact manifest exists.
+- **Archive hardening:** Rejects Windows drive-qualified paths, UNC paths,
+  backslash traversal, duplicate entries, symlinks, excessive member count
+  (>1000), excessive total uncompressed size (>200 MB), excessive compression
+  ratio (>100x), and oversized individual members (>50 MB).
+- **Schema version validation:** Unknown capsule schema versions are explicitly
+  rejected.
+- **Timestamp validation:** Malformed sealed_at timestamps cause rejection.
+- 25 capsule tests (up from 24), including forged assurance verdicts,
+  cross-experiment substitution, malformed timestamps, unknown schema versions.
+
+### Changed
+- `iaaf/capsule.py` — verifier trust-boundary hardening
+- `tests/test_capsule.py` — adversarial tests strengthened
+- `.github/workflows/ci.yml` — host-side tests separated from Sandbox-backed
+  tests; Sandbox tests require self-hosted Windows runner with `sandbox` label
+
+### Testing note
+Host-side tests: 173 pass (148 original + 25 capsule tests).
+Sandbox-backed tests not rerun during release hardening (require provisioned
+Windows runner).
