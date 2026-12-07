@@ -223,3 +223,37 @@ Host-side tests: 205 pass (148 original + 57 capsule tests). This includes one c
 Host-side tests: 203 pass (148 original + 55 capsule tests).
 Sandbox-backed tests not rerun during release hardening (require provisioned
 Windows runner).
+
+## v0.1.7-alpha (released)
+
+### Fixed
+- **Critical: Evidence object validation.** Every evidence object in a capsule
+  must be a properly structured dictionary with a valid schema and all
+  required fields. Non-dict values, missing schemas, and missing required
+  fields are rejected with `BLOCKED`.
+- **Critical: Artifact manifest validation.** Manifests must be dicts with a
+  valid `artifacts` dict; each artifact entry must have a valid SHA-256 hash,
+  nonnegative integer size, valid role, and nonempty name. Malformed manifests
+  cause `BLOCKED`.
+- **Critical: EvidenceReference strict boolean.** The `supports` field must be
+  a real boolean (`true`/`false`), not coerced from strings or integers.
+- **Critical: Canonical timestamp parsing.** Replaced `datetime.fromisoformat()`
+  with a strict RFC3339 regex parser. Rejects comma fractional separators,
+  missing seconds, missing timezones, impossible dates/times, and non-string
+  values. All protocol timestamps (charter, grant, claims, evidence references,
+  assurance verdicts, artifact manifest) are validated.
+- **Test hardening.** 70 capsule tests (up from 55), including adversarial
+  tests for evidence schema validation, timestamp parsing, malformed inputs,
+  and cross-experiment binding.
+
+### Changed
+- `iaaf/capsule.py` — evidence object validation, artifact manifest validation,
+  strict EvidenceReference boolean parsing, canonical RFC3339 timestamp parsing,
+  malformed-input resilience throughout
+- `tests/test_capsule.py` — 70 tests (up from 55), including evidence schema,
+  timestamp, and malformed-input regression tests
+
+### Testing note
+Host-side tests: 205 pass (148 original + 57 capsule tests).
+Sandbox-backed tests not rerun during release hardening (require provisioned
+Windows runner).

@@ -1424,6 +1424,296 @@ class TestDemoKeyAuthority(unittest.TestCase):
             shutil.rmtree(tmpdir, ignore_errors=True)
 
 
+class TestEvidenceSchema(unittest.TestCase):
+    """Every evidence object must be a validated dictionary before use."""
+
+    def test_evidence_object_not_dict(self):
+        """A non-dict evidence object must be rejected."""
+        tmpdir = tempfile.mkdtemp()
+        try:
+            capsule = _make_capsule_dict()
+            # Evidence object that is a list, not a dict
+            capsule.evidence_objects["bad-id"] = ["unexpected", "list"]
+            _sign_capsule(capsule, _demo_seed(), "demo-key-001")
+            archive = _archive_to_bytes(capsule, {"demo-key-001": capsule.signature})
+
+            policy_path = _write_trust_policy(tmpdir, _make_trust_policy())
+            extracted, ev, art, sigs = capsule_mod.extract_capsule_archive(archive)
+            trust_policy = capsule_mod.load_trust_policy(policy_path)
+            report = capsule_mod.verify_capsule_integrity(
+                extracted, ev, art, trust_policy)
+            self.assertNotEqual(report["overall_status"], "VERIFIED")
+            self.assertFalse(report["evidence_valid"])
+        finally:
+            shutil.rmtree(tmpdir, ignore_errors=True)
+
+    def test_evidence_object_missing_schema(self):
+        """An evidence object without a schema must be rejected."""
+        tmpdir = tempfile.mkdtemp()
+        try:
+            capsule = _make_capsule_dict()
+            capsule.evidence_objects["bad-id"] = {"experiment_id": capsule.experiment_id}
+            _sign_capsule(capsule, _demo_seed(), "demo-key-001")
+            archive = _archive_to_bytes(capsule, {"demo-key-001": capsule.signature})
+
+            policy_path = _write_trust_policy(tmpdir, _make_trust_policy())
+            extracted, ev, art, sigs = capsule_mod.extract_capsule_archive(archive)
+            trust_policy = capsule_mod.load_trust_policy(policy_path)
+            report = capsule_mod.verify_capsule_integrity(
+                extracted, ev, art, trust_policy)
+            self.assertNotEqual(report["overall_status"], "VERIFIED")
+            self.assertFalse(report["evidence_valid"])
+        finally:
+            shutil.rmtree(tmpdir, ignore_errors=True)
+
+
+class TestArtifactManifestSchema(unittest.TestCase):
+    """Artifact manifest entries must be properly structured."""
+
+    def test_manifest_null_artifacts(self):
+        """A null artifacts dict must be rejected."""
+        tmpdir = tempfile.mkdtemp()
+        try:
+            capsule = _make_capsule_dict()
+            manifest = {
+                "schema": "iaaf.artifact.v1",
+                "experiment_id": capsule.experiment_id,
+                "artifacts": None,
+                "declared_outputs": [],
+                "missing_declared_outputs": [],
+                "unexpected_outputs": [],
+                "sealed_at": "2026-12-07T10:00:00.000Z",
+            }
+            manifest_id = capsule_mod._sha256_bytes(
+                capsule_mod._canonical_json(manifest))
+            capsule.evidence_objects[manifest_id] = manifest
+            _sign_capsule(capsule, _demo_seed(), "demo-key-001")
+            archive = _archive_to_bytes(capsule, {"demo-key-001": capsule.signature})
+
+            policy_path = _write_trust_policy(tmpdir, _make_trust_policy())
+            extracted, ev, art, sigs = capsule_mod.extract_capsule_archive(archive)
+            trust_policy = capsule_mod.load_trust_policy(policy_path)
+            report = capsule_mod.verify_capsule_integrity(
+                extracted, ev, art, trust_policy)
+            self.assertNotEqual(report["overall_status"], "VERIFIED")
+            self.assertFalse(report["evidence_valid"])
+        finally:
+            shutil.rmtree(tmpdir, ignore_errors=True)
+
+    def test_manifest_bad_entry(self):
+        """A non-dict artifact entry must be rejected."""
+        tmpdir = tempfile.mkdtemp()
+        try:
+            capsule = _make_capsule_dict()
+            manifest = {
+                "schema": "iaaf.artifact.v1",
+                "experiment_id": capsule.experiment_id,
+                "artifacts": {"result.json": "not-a-dict"},
+                "declared_outputs": [],
+                "missing_declared_outputs": [],
+                "unexpected_outputs": [],
+                "sealed_at": "2026-12-07T10:00:00.000Z",
+            }
+            manifest_id = capsule_mod._sha256_bytes(
+                capsule_mod._canonical_json(manifest))
+            capsule.evidence_objects[manifest_id] = manifest
+            _sign_capsule(capsule, _demo_seed(), "demo-key-001")
+            archive = _archive_to_bytes(capsule, {"demo-key-001": capsule.signature})
+
+            policy_path = _write_trust_policy(tmpdir, _make_trust_policy())
+            extracted, ev, art, sigs = capsule_mod.extract_capsule_archive(archive)
+            trust_policy = capsule_mod.load_trust_policy(policy_path)
+            report = capsule_mod.verify_capsule_integrity(
+                extracted, ev, art, trust_policy)
+            self.assertNotEqual(report["overall_status"], "VERIFIED")
+            self.assertFalse(report["evidence_valid"])
+        finally:
+            shutil.rmtree(tmpdir, ignore_errors=True)
+
+    def test_manifest_bad_hash(self):
+        """An artifact entry with a bad SHA-256 must be rejected."""
+        tmpdir = tempfile.mkdtemp()
+        try:
+            capsule = _make_capsule_dict()
+            manifest = {
+                "schema": "iaaf.artifact.v1",
+                "experiment_id": capsule.experiment_id,
+                "artifacts": {"result.json": {
+                    "sha256": "not-a-hash",
+                    "size_bytes": 10,
+                    "role": "experiment_artifact",
+                }},
+                "declared_outputs": [],
+                "missing_declared_outputs": [],
+                "unexpected_outputs": [],
+                "sealed_at": "2026-12-07T10:00:00.000Z",
+            }
+            manifest_id = capsule_mod._sha256_bytes(
+                capsule_mod._canonical_json(manifest))
+            capsule.evidence_objects[manifest_id] = manifest
+            _sign_capsule(capsule, _demo_seed(), "demo-key-001")
+            archive = _archive_to_bytes(capsule, {"demo-key-001": capsule.signature})
+
+            policy_path = _write_trust_policy(tmpdir, _make_trust_policy())
+            extracted, ev, art, sigs = capsule_mod.extract_capsule_archive(archive)
+            trust_policy = capsule_mod.load_trust_policy(policy_path)
+            report = capsule_mod.verify_capsule_integrity(
+                extracted, ev, art, trust_policy)
+            self.assertNotEqual(report["overall_status"], "VERIFIED")
+            self.assertFalse(report["evidence_valid"])
+        finally:
+            shutil.rmtree(tmpdir, ignore_errors=True)
+
+
+class TestEvidenceReferenceStrictBool(unittest.TestCase):
+    """supports must be a real boolean, not coerced from strings."""
+
+    def test_supports_string_rejected(self):
+        """A string "false" must not be treated as boolean False."""
+        tmpdir = tempfile.mkdtemp()
+        try:
+            ref = capsule_mod.EvidenceReference.from_dict({
+                "claim_id": "claim-1",
+                "evidence_id": "ev-1",
+                "evidence_type": "execution_identity",
+                "supports": "false",  # string, not bool
+                "sufficiency": "sufficient",
+                "recorded_at": "2026-12-07T10:00:00.000Z",
+            })
+            self.assertIsNone(ref)
+        finally:
+            shutil.rmtree(tmpdir, ignore_errors=True)
+
+    def test_supports_string_true_rejected(self):
+        """A string "true" must not be treated as boolean True."""
+        tmpdir = tempfile.mkdtemp()
+        try:
+            ref = capsule_mod.EvidenceReference.from_dict({
+                "claim_id": "claim-1",
+                "evidence_id": "ev-1",
+                "evidence_type": "execution_identity",
+                "supports": "true",  # string, not bool
+                "sufficiency": "sufficient",
+                "recorded_at": "2026-12-07T10:00:00.000Z",
+            })
+            self.assertIsNone(ref)
+        finally:
+            shutil.rmtree(tmpdir, ignore_errors=True)
+
+    def test_supports_int_rejected(self):
+        """An integer 1 must not be treated as boolean True."""
+        tmpdir = tempfile.mkdtemp()
+        try:
+            ref = capsule_mod.EvidenceReference.from_dict({
+                "claim_id": "claim-1",
+                "evidence_id": "ev-1",
+                "evidence_type": "execution_identity",
+                "supports": 1,  # int, not bool
+                "sufficiency": "sufficient",
+                "recorded_at": "2026-12-07T10:00:00.000Z",
+            })
+            self.assertIsNone(ref)
+        finally:
+            shutil.rmtree(tmpdir, ignore_errors=True)
+
+
+class TestCanonicalTimestamp(unittest.TestCase):
+    """Strict RFC3339 timestamp parsing."""
+
+    def test_valid_utc_timestamp(self):
+        """A valid UTC timestamp must pass verification."""
+        tmpdir = tempfile.mkdtemp()
+        try:
+            capsule = _make_capsule_dict()
+            capsule.sealed_at = "2026-12-07T10:00:00.000Z"
+            _sign_capsule(capsule, _demo_seed(), "demo-key-001")
+            archive = _archive_to_bytes(capsule, {"demo-key-001": capsule.signature})
+
+            policy_path = _write_trust_policy(tmpdir, _make_trust_policy())
+            extracted, ev, art, sigs = capsule_mod.extract_capsule_archive(archive)
+            trust_policy = capsule_mod.load_trust_policy(policy_path)
+            report = capsule_mod.verify_capsule_integrity(
+                extracted, ev, art, trust_policy)
+            self.assertNotIn("timestamp", str(report.get("errors", [])).lower())
+        finally:
+            shutil.rmtree(tmpdir, ignore_errors=True)
+
+    def test_valid_offset_timestamp(self):
+        """A valid explicit-offset timestamp must pass verification."""
+        tmpdir = tempfile.mkdtemp()
+        try:
+            capsule = _make_capsule_dict()
+            capsule.sealed_at = "2026-12-07T10:00:00.000+05:30"
+            _sign_capsule(capsule, _demo_seed(), "demo-key-001")
+            archive = _archive_to_bytes(capsule, {"demo-key-001": capsule.signature})
+
+            policy_path = _write_trust_policy(tmpdir, _make_trust_policy())
+            extracted, ev, art, sigs = capsule_mod.extract_capsule_archive(archive)
+            trust_policy = capsule_mod.load_trust_policy(policy_path)
+            report = capsule_mod.verify_capsule_integrity(
+                extracted, ev, art, trust_policy)
+            self.assertNotIn("timestamp", str(report.get("errors", [])).lower())
+        finally:
+            shutil.rmtree(tmpdir, ignore_errors=True)
+
+    def test_comma_fractional_rejected(self):
+        """A comma fractional separator must be rejected (not RFC3339)."""
+        tmpdir = tempfile.mkdtemp()
+        try:
+            capsule = _make_capsule_dict()
+            capsule.sealed_at = "2026-12-07T10:00:00,000Z"
+            _sign_capsule(capsule, _demo_seed(), "demo-key-001")
+            archive = _archive_to_bytes(capsule, {"demo-key-001": capsule.signature})
+
+            policy_path = _write_trust_policy(tmpdir, _make_trust_policy())
+            extracted, ev, art, sigs = capsule_mod.extract_capsule_archive(archive)
+            trust_policy = capsule_mod.load_trust_policy(policy_path)
+            report = capsule_mod.verify_capsule_integrity(
+                extracted, ev, art, trust_policy)
+            self.assertEqual(report["overall_status"], "BLOCKED")
+            self.assertTrue(
+                any("timestamp" in e.lower() for e in report.get("errors", [])),
+                f"Expected timestamp error, got: {report.get('errors')}")
+        finally:
+            shutil.rmtree(tmpdir, ignore_errors=True)
+
+    def test_missing_seconds_rejected(self):
+        """A timestamp without seconds must be rejected."""
+        tmpdir = tempfile.mkdtemp()
+        try:
+            capsule = _make_capsule_dict()
+            capsule.sealed_at = "2026-12-07T10:00Z"
+            _sign_capsule(capsule, _demo_seed(), "demo-key-001")
+            archive = _archive_to_bytes(capsule, {"demo-key-001": capsule.signature})
+
+            policy_path = _write_trust_policy(tmpdir, _make_trust_policy())
+            extracted, ev, art, sigs = capsule_mod.extract_capsule_archive(archive)
+            trust_policy = capsule_mod.load_trust_policy(policy_path)
+            report = capsule_mod.verify_capsule_integrity(
+                extracted, ev, art, trust_policy)
+            self.assertEqual(report["overall_status"], "BLOCKED")
+        finally:
+            shutil.rmtree(tmpdir, ignore_errors=True)
+
+    def test_space_separator_rejected(self):
+        """A space separator instead of T must be rejected."""
+        tmpdir = tempfile.mkdtemp()
+        try:
+            capsule = _make_capsule_dict()
+            capsule.sealed_at = "2026-12-07 10:00:00Z"
+            _sign_capsule(capsule, _demo_seed(), "demo-key-001")
+            archive = _archive_to_bytes(capsule, {"demo-key-001": capsule.signature})
+
+            policy_path = _write_trust_policy(tmpdir, _make_trust_policy())
+            extracted, ev, art, sigs = capsule_mod.extract_capsule_archive(archive)
+            trust_policy = capsule_mod.load_trust_policy(policy_path)
+            report = capsule_mod.verify_capsule_integrity(
+                extracted, ev, art, trust_policy)
+            self.assertEqual(report["overall_status"], "BLOCKED")
+        finally:
+            shutil.rmtree(tmpdir, ignore_errors=True)
+
+
 if __name__ == "__main__":
     unittest.main()
 

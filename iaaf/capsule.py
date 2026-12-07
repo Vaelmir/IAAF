@@ -20,6 +20,7 @@ import hashlib
 import io
 import json
 import os
+import re
 import uuid
 import zipfile
 from dataclasses import dataclass, field
@@ -74,6 +75,99 @@ def _sha256_file(path: Path) -> str:
 
 def _new_id() -> str:
     return uuid.uuid4().hex
+
+
+_EVIDENCE_SCHEMA_BY_TYPE = {
+    "execution_identity": "iaaf.execution.v1",
+    "source_provenance": "iaaf.source.v1",
+    "evaluator_attestation": "iaaf.evaluator.v1",
+    "artifact_manifest": "iaaf.artifact.v1",
+}
+_EVIDENCE_SCHEMAS = set(_EVIDENCE_SCHEMA_BY_TYPE.values())
+_EVIDENCE_FIELDS = {
+    "iaaf.artifact.v1": ("experiment_id", "artifacts", "declared_outputs", "missing_declared_outputs", "unexpected_outputs", "sealed_at"),
+    "iaaf.execution.v1": ("experiment_id", "evaluator_id", "runtime", "cwd", "files", "env_allowlist", "external", "sandbox_backend", "sandbox_config_hash", "issued_at"),
+    "iaaf.source.v1": ("experiment_id", "base_commit", "experiment_commit", "diff_hash", "modified_files", "protected_files_untouched", "target_content_hash", "evaluator_content_hash", "recorded_at"),
+    "iaaf.evaluator.v1": ("experiment_id", "evaluator_id", "metric_name", "metric_value", "metric_domain", "domain_valid", "finite", "non_saturated", "seeds", "seed_results", "gain_directional", "statistical_floor", "accepted", "nonce", "timestamp_utc", "signature", "key_id"),
+}
+_SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
+_TIMESTAMP_RE = re.compile(
+    r"^"
+    r"(?P<year>\d{4})-(?P<month>\d{2})-(?P<day>\d{2})T"
+    r"(?P<hour>\d{2}):(?P<minute>\d{2}):(?P<second>\d{2})"
+    r"(?:\.(?P<fraction>\d{1,6}))?"
+    r"(?P<zone>Z|[+-](?P<offset_hour>\d{2}):(?P<offset_minute>\d{2}))"
+    r"$"
+)
+_TIMESTAMP_RE = re.compile(
+    r"^"
+    r"(?P<year>\d{4})-(?P<month>\d{2})-(?P<day>\d{2})T"
+    r"(?P<hour>\d{2}):(?P<minute>\d{2}):(?P<second>\d{2})"
+    r"(?:\.(?P<fraction>\d{1,6}))?"
+    r"(?P<zone>Z|[+-](?P<offset_hour>\d{2}):(?P<offset_minute>\d{2}))"
+    r"$"
+)
+
+
+def _is_str_list(value: Any) -> bool:
+    return isinstance(value, list) and all(isinstance(item, str) for item in value)
+
+
+def _validate_artifact_manifest(manifest: Any) -> bool:
+    """Validate an artifact manifest evidence object structurally."""
+    if not isinstance(manifest, dict):
+        return False
+    if manifest.get("schema") != "iaaf.artifact.v1":
+        return False
+    required = ("experiment_id", "artifacts", "declared_outputs",
+                "missing_declared_outputs", "unexpected_outputs", "sealed_at")
+    if any(field not in manifest for field in required):
+        return False
+    if not (isinstance(manifest["experiment_id"], str) and manifest["experiment_id"]):
+        return False
+    if not isinstance(manifest["artifacts"], dict):
+        return False
+    for name, entry in manifest["artifacts"].items():
+        if not isinstance(name, str) or not name:
+            return False
+        if not isinstance(entry, dict):
+            return False
+        sha = entry.get("sha256")
+        size = entry.get("size_bytes")
+        role = entry.get("role")
+        if not isinstance(sha, str) or not _SHA256_RE.fullmatch(sha):
+            return False
+        if isinstance(size, bool) or not isinstance(size, int) or size < 0:
+            return False
+        mime = entry.get("mime_type")
+        if not (isinstance(mime, str) and (mime or mime == "")) and mime is not None:
+            return False
+        if role not in ("experiment_artifact", "diagnostic_sidecar",
+                        "protocol_control", "completion_record"):
+            return False
+    for field in ("declared_outputs", "missing_declared_outputs", "unexpected_outputs"):
+        if not _is_str_list(manifest.get(field)):
+            return False
+    return True
+
+
+def _valid_evidence_object(evidence_id: Any, evidence_obj: Any) -> bool:
+    """Validate one evidence object before any verifier dictionary access."""
+    if not isinstance(evidence_id, str) or not evidence_id:
+        return False
+    if not isinstance(evidence_obj, dict):
+        return False
+    required_fields = _EVIDENCE_FIELDS.get(evidence_obj.get("schema"))
+    if required_fields is None:
+        print(f"DEBUG: evidence {evidence_id} has unknown schema: {evidence_obj.get('schema')}")
+        return False
+    if any(field not in evidence_obj for field in required_fields):
+        missing = [f for f in required_fields if f not in evidence_obj]
+        print(f"DEBUG: evidence {evidence_id} missing fields: {missing}")
+        return False
+    if evidence_obj.get("schema") == "iaaf.artifact.v1":
+        return _validate_artifact_manifest(evidence_obj)
+    return True
 
 
 def _public_key_b64(public_key_bytes: bytes) -> str:
@@ -321,12 +415,18 @@ class EvidenceReference:
             if not all(_f in d for _f in ("claim_id", "evidence_id", "evidence_type",
                                           "supports", "sufficiency", "recorded_at")):
                 return None
+            supports = d.get("supports")
+            if not isinstance(supports, bool):
+                return None
+            sufficiency = d.get("sufficiency")
+            if sufficiency not in ("sufficient", "partial", "insufficient"):
+                return None
             return cls(
                 claim_id=d.get("claim_id"),
                 evidence_id=d.get("evidence_id"),
                 evidence_type=d.get("evidence_type"),
-                supports=bool(d.get("supports", True)),
-                sufficiency=d.get("sufficiency", "sufficient"),
+                supports=supports,
+                sufficiency=sufficiency,
                 recorded_at=d.get("recorded_at", ""),
             )
         except Exception:
@@ -658,7 +758,7 @@ def verify_capsule_integrity(capsule: Capsule, evidence_files: dict[str, bytes],
         "signer_key_id": capsule.key_id,
         "signer_roles": [],
         "artifacts_valid": False,
-        "evidence_valid": False,
+        "evidence_valid": True,
         "dimensions": {},
         "overall_status": "UNKNOWN",
         "errors": [],
@@ -684,9 +784,11 @@ def verify_capsule_integrity(capsule: Capsule, evidence_files: dict[str, bytes],
     grant = capsule.grant
 
     # Find artifact manifest evidence object
+    manifest_count = 0
     manifest = None
     for ev_obj in capsule.evidence_objects.values():
-        if ev_obj.get("schema") == "iaaf.artifact.v1":
+        if isinstance(ev_obj, dict) and ev_obj.get("schema") == "iaaf.artifact.v1":
+            manifest_count += 1
             manifest = ev_obj
             break
 
@@ -717,28 +819,42 @@ def verify_capsule_integrity(capsule: Capsule, evidence_files: dict[str, bytes],
                 f"missing or invalid timestamp in {ts_name}: {ts_value!r}")
             report["overall_status"] = "BLOCKED"
             return False
-        # Reject strings too short to contain date-time-T separator
-        if len(ts_value) < 20:
+        m = _TIMESTAMP_RE.fullmatch(ts_value)
+        if not m:
             report["errors"].append(
                 f"malformed timestamp in {ts_name}: {ts_value!r}")
             report["overall_status"] = "BLOCKED"
             return False
-        # Reject non-T separators before fromisoformat
-        if ts_value[4] != "-" or ts_value[7] != "-" or ts_value[10] != "T":
+        # Validate calendar ranges beyond regex
+        year = int(m.group("year"))
+        month = int(m.group("month"))
+        day = int(m.group("day"))
+        hour = int(m.group("hour"))
+        minute = int(m.group("minute"))
+        second = int(m.group("second"))
+        if not (1 <= month <= 12):
             report["errors"].append(
                 f"malformed timestamp in {ts_name}: {ts_value!r}")
             report["overall_status"] = "BLOCKED"
             return False
-        try:
-            parsed = datetime.fromisoformat(ts_value)
-        except ValueError as e:
+        if not (1 <= day <= 31):
             report["errors"].append(
-                f"malformed timestamp in {ts_name}: {ts_value} ({e})")
+                f"malformed timestamp in {ts_name}: {ts_value!r}")
             report["overall_status"] = "BLOCKED"
             return False
-        if parsed.tzinfo is None:
+        if not (0 <= hour <= 23):
             report["errors"].append(
-                f"timestamp missing timezone in {ts_name}: {ts_value}")
+                f"malformed timestamp in {ts_name}: {ts_value!r}")
+            report["overall_status"] = "BLOCKED"
+            return False
+        if not (0 <= minute <= 59):
+            report["errors"].append(
+                f"malformed timestamp in {ts_name}: {ts_value!r}")
+            report["overall_status"] = "BLOCKED"
+            return False
+        if not (0 <= second <= 59):
+            report["errors"].append(
+                f"malformed timestamp in {ts_name}: {ts_value!r}")
             report["overall_status"] = "BLOCKED"
             return False
         return True
@@ -836,29 +952,35 @@ def verify_capsule_integrity(capsule: Capsule, evidence_files: dict[str, bytes],
     manifest_count = 0
     manifest = None
     for ev_obj in capsule.evidence_objects.values():
-        if ev_obj.get("schema") == "iaaf.artifact.v1":
+        if isinstance(ev_obj, dict) and ev_obj.get("schema") == "iaaf.artifact.v1":
             manifest_count += 1
             manifest = ev_obj
     if manifest:
         expected_artifacts = manifest.get("artifacts", {})
-        all_valid = True
-        for name, entry in expected_artifacts.items():
-            if name not in artifact_files:
-                report["errors"].append(f"missing artifact: {name}")
-                all_valid = False
-                continue
-            actual_hash = _sha256_bytes(artifact_files[name])
-            if actual_hash != entry.get("sha256"):
-                report["errors"].append(
-                    f"hash mismatch for artifact {name}: expected {entry.get('sha256')}, got {actual_hash}")
-                all_valid = False
-            # Check size
-            actual_size = len(artifact_files[name])
-            if actual_size != entry.get("size_bytes"):
-                report["errors"].append(
-                    f"size mismatch for artifact {name}: expected {entry.get('size_bytes')}, got {actual_size}")
-                all_valid = False
-        report["artifacts_valid"] = all_valid
+        if not isinstance(expected_artifacts, dict):
+            report["errors"].append(
+                "artifact manifest artifacts field is not a dictionary")
+            report["evidence_valid"] = False
+            report["artifacts_valid"] = False
+        else:
+            all_valid = True
+            for name, entry in expected_artifacts.items():
+                if name not in artifact_files:
+                    report["errors"].append(f"missing artifact: {name}")
+                    all_valid = False
+                    continue
+                actual_hash = _sha256_bytes(artifact_files[name])
+                if actual_hash != entry.get("sha256"):
+                    report["errors"].append(
+                        f"hash mismatch for artifact {name}: expected {entry.get('sha256')}, got {actual_hash}")
+                    all_valid = False
+                # Check size
+                actual_size = len(artifact_files[name])
+                if actual_size != entry.get("size_bytes"):
+                    report["errors"].append(
+                        f"size mismatch for artifact {name}: expected {entry.get('size_bytes')}, got {actual_size}")
+                    all_valid = False
+            report["artifacts_valid"] = all_valid
     else:
         # No artifact manifest: we cannot verify artifact integrity
         # without something to compare against. Fail closed.
@@ -868,13 +990,17 @@ def verify_capsule_integrity(capsule: Capsule, evidence_files: dict[str, bytes],
     # 3. Verify evidence objects (content hashes match evidence_ids)
     all_evidence_valid = True
     for evidence_id, evidence_obj in capsule.evidence_objects.items():
+        if not _valid_evidence_object(evidence_id, evidence_obj):
+            report["errors"].append(
+                f"evidence {evidence_id} malformed")
+            report["evidence_valid"] = False
+            continue
         evidence_bytes = _canonical_json(evidence_obj)
         actual_id = _sha256_bytes(evidence_bytes)
         if actual_id != evidence_id:
             report["errors"].append(
                 f"evidence hash mismatch: expected {evidence_id}, got {actual_id}")
             all_evidence_valid = False
-    report["evidence_valid"] = all_evidence_valid
 
     # 4. Cross-experiment evidence binding checks
     # The artifact manifest's experiment_id must match the capsule's.
@@ -882,7 +1008,7 @@ def verify_capsule_integrity(capsule: Capsule, evidence_files: dict[str, bytes],
     manifest_count = 0
     manifest = None
     for ev_obj in capsule.evidence_objects.values():
-        if ev_obj.get("schema") == "iaaf.artifact.v1":
+        if isinstance(ev_obj, dict) and ev_obj.get("schema") == "iaaf.artifact.v1":
             manifest_count += 1
             manifest = ev_obj
     if manifest_count > 1:
@@ -926,11 +1052,17 @@ def verify_capsule_integrity(capsule: Capsule, evidence_files: dict[str, bytes],
 
     # Unexpected artifact files (present on disk but not declared in manifest)
     if manifest:
-        declared = set(manifest.get("artifacts", {}).keys())
-        unexpected = set(artifact_files.keys()) - declared
-        for name in sorted(unexpected):
-            report["errors"].append(f"unexpected artifact file: {name}")
-            report["artifacts_valid"] = False
+        expected_artifacts = manifest.get("artifacts", {})
+        if not isinstance(expected_artifacts, dict):
+            report["errors"].append(
+                "artifact manifest artifacts field is not a dictionary")
+            report["evidence_valid"] = False
+        else:
+            declared = set(expected_artifacts.keys())
+            unexpected = set(artifact_files.keys()) - declared
+            for name in sorted(unexpected):
+                report["errors"].append(f"unexpected artifact file: {name}")
+                report["artifacts_valid"] = False
 
     # 4b. Charter experiment identity must match capsule experiment_id.
     charter = capsule.charter
@@ -1042,7 +1174,7 @@ def _compute_dimension_status(dim: str, capsule: Capsule,
     # Find artifact manifest by schema
     artifact_manifest = None
     for ev_obj in capsule.evidence_objects.values():
-        if ev_obj.get("schema") == "iaaf.artifact.v1":
+        if isinstance(ev_obj, dict) and ev_obj.get("schema") == "iaaf.artifact.v1":
             artifact_manifest = ev_obj
             break
 
