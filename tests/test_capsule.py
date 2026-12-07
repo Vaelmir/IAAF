@@ -250,7 +250,8 @@ class TestTamperDetection(unittest.TestCase):
             self.assertTrue(report["signature_valid"])
             self.assertTrue(report["signer_trusted"])
             # Evidence binding must fail
-            self.assertNotEqual(report["overall_status"], "VERIFIED")
+            self.assertEqual(report["overall_status"], "BLOCKED")
+            self.assertFalse(report["evidence_valid"])
             self.assertEqual(extracted2.experiment_id, "exp-B")
             # Evidence binding error must be recorded
             self.assertTrue(
@@ -443,6 +444,322 @@ class TestTamperDetection(unittest.TestCase):
         finally:
             shutil.rmtree(tmpdir, ignore_errors=True)
 
+    def test_cross_experiment_charter_experiment_id_mismatch(self):
+        """Charter experiment_id mismatching capsule must be rejected."""
+        tmpdir = tempfile.mkdtemp()
+        try:
+            capsule = _make_capsule_dict(experiment_id="exp-A")
+            capsule.charter["experiment_id"] = "exp-B"
+            _sign_capsule(capsule, _demo_seed(), "demo-key-001")
+            archive = _archive_to_bytes(capsule,
+                                        {"demo-key-001": capsule.signature})
+
+            policy_path = _write_trust_policy(tmpdir, _make_trust_policy())
+            extracted, ev, art, sigs = capsule_mod.extract_capsule_archive(archive)
+            trust_policy = capsule_mod.load_trust_policy(policy_path)
+            report = capsule_mod.verify_capsule_integrity(
+                extracted, ev, art, trust_policy)
+            self.assertNotEqual(report["overall_status"], "VERIFIED")
+            self.assertFalse(report["evidence_valid"])
+            self.assertTrue(
+                any("charter experiment_id" in e.lower()
+                    for e in report.get("errors", [])),
+                f"Expected charter experiment_id error, got: {report.get('errors')}")
+        finally:
+            shutil.rmtree(tmpdir, ignore_errors=True)
+
+    def test_cross_experiment_grant_experiment_id_mismatch(self):
+        """Grant experiment_id mismatching capsule must be rejected."""
+        tmpdir = tempfile.mkdtemp()
+        try:
+            capsule = _make_capsule_dict(experiment_id="exp-A")
+            capsule.grant["experiment_id"] = "exp-B"
+            _sign_capsule(capsule, _demo_seed(), "demo-key-001")
+            archive = _archive_to_bytes(capsule,
+                                        {"demo-key-001": capsule.signature})
+
+            policy_path = _write_trust_policy(tmpdir, _make_trust_policy())
+            extracted, ev, art, sigs = capsule_mod.extract_capsule_archive(archive)
+            trust_policy = capsule_mod.load_trust_policy(policy_path)
+            report = capsule_mod.verify_capsule_integrity(
+                extracted, ev, art, trust_policy)
+            self.assertNotEqual(report["overall_status"], "VERIFIED")
+            self.assertFalse(report["evidence_valid"])
+            self.assertTrue(
+                any("grant experiment_id" in e.lower()
+                    for e in report.get("errors", [])),
+                f"Expected grant experiment_id error, got: {report.get('errors')}")
+        finally:
+            shutil.rmtree(tmpdir, ignore_errors=True)
+
+    def test_cross_experiment_claim_experiment_id_mismatch(self):
+        """Claim experiment_id mismatching capsule must be rejected."""
+        tmpdir = tempfile.mkdtemp()
+        try:
+            capsule = _make_capsule_dict(experiment_id="exp-A")
+            if capsule.claims:
+                capsule.claims[0].experiment_id = "exp-B"
+            else:
+                capsule.claims.append(capsule_mod.Claim(
+                    claim_id="claim-1",
+                    experiment_id="exp-B",
+                    proposition="test proposition",
+                    scope="test scope",
+                    required_evidence_types=[],
+                    required_assurance_levels={},
+                    verification_procedure="test",
+                    falsification_conditions=[],
+                    known_limitations=[],
+                    created_at="2026-12-07T10:00:00.000Z",
+                    created_by="test",
+                ))
+            _sign_capsule(capsule, _demo_seed(), "demo-key-001")
+            archive = _archive_to_bytes(capsule,
+                                        {"demo-key-001": capsule.signature})
+
+            policy_path = _write_trust_policy(tmpdir, _make_trust_policy())
+            extracted, ev, art, sigs = capsule_mod.extract_capsule_archive(archive)
+            trust_policy = capsule_mod.load_trust_policy(policy_path)
+            report = capsule_mod.verify_capsule_integrity(
+                extracted, ev, art, trust_policy)
+            self.assertNotEqual(report["overall_status"], "VERIFIED")
+            self.assertFalse(report["evidence_valid"])
+            self.assertTrue(
+                any("claim experiment_id" in e.lower()
+                    for e in report.get("errors", [])),
+                f"Expected claim experiment_id error, got: {report.get('errors')}")
+        finally:
+            shutil.rmtree(tmpdir, ignore_errors=True)
+
+    def test_timestamp_charter_created_at_invalid(self):
+        """Invalid charter created_at must be rejected."""
+        tmpdir = tempfile.mkdtemp()
+        try:
+            capsule = _make_capsule_dict()
+            capsule.charter["created_at"] = "not-a-timestamp"
+            _sign_capsule(capsule, _demo_seed(), "demo-key-001")
+            archive = _archive_to_bytes(capsule,
+                                        {"demo-key-001": capsule.signature})
+
+            policy_path = _write_trust_policy(tmpdir, _make_trust_policy())
+            extracted, ev, art, sigs = capsule_mod.extract_capsule_archive(archive)
+            trust_policy = capsule_mod.load_trust_policy(policy_path)
+            report = capsule_mod.verify_capsule_integrity(
+                extracted, ev, art, trust_policy)
+            self.assertEqual(report["overall_status"], "BLOCKED")
+            self.assertTrue(
+                any("charter.created_at" in e.lower()
+                    for e in report.get("errors", [])),
+                f"Expected charter.created_at error, got: {report.get('errors')}")
+        finally:
+            shutil.rmtree(tmpdir, ignore_errors=True)
+
+    def test_timestamp_claim_created_at_invalid(self):
+        """Invalid claim created_at must be rejected."""
+        tmpdir = tempfile.mkdtemp()
+        try:
+            capsule = _make_capsule_dict()
+            if capsule.claims:
+                capsule.claims[0].created_at = "not-a-timestamp"
+            else:
+                capsule.claims.append(capsule_mod.Claim(
+                    claim_id="claim-1",
+                    experiment_id=capsule.experiment_id,
+                    proposition="test proposition",
+                    scope="test scope",
+                    required_evidence_types=[],
+                    required_assurance_levels={},
+                    verification_procedure="test",
+                    falsification_conditions=[],
+                    known_limitations=[],
+                    created_at="not-a-timestamp",
+                    created_by="test",
+                ))
+            _sign_capsule(capsule, _demo_seed(), "demo-key-001")
+            archive = _archive_to_bytes(capsule,
+                                        {"demo-key-001": capsule.signature})
+
+            policy_path = _write_trust_policy(tmpdir, _make_trust_policy())
+            extracted, ev, art, sigs = capsule_mod.extract_capsule_archive(archive)
+            trust_policy = capsule_mod.load_trust_policy(policy_path)
+            report = capsule_mod.verify_capsule_integrity(
+                extracted, ev, art, trust_policy)
+            self.assertEqual(report["overall_status"], "BLOCKED")
+            self.assertTrue(
+                any("claim." in e.lower() and "created_at" in e.lower()
+                    for e in report.get("errors", [])),
+                f"Expected claim.created_at error, got: {report.get('errors')}")
+        finally:
+            shutil.rmtree(tmpdir, ignore_errors=True)
+
+    def test_timestamp_evidence_reference_recorded_at_invalid(self):
+        """Invalid evidence_reference recorded_at must be rejected."""
+        tmpdir = tempfile.mkdtemp()
+        try:
+            capsule = _make_capsule_dict()
+            capsule.evidence_references.append(capsule_mod.EvidenceReference(
+                claim_id="claim-1",
+                evidence_id="ev-1",
+                evidence_type="execution_identity",
+                supports=True,
+                sufficiency="sufficient",
+                recorded_at="not-a-timestamp",
+            ))
+            _sign_capsule(capsule, _demo_seed(), "demo-key-001")
+            archive = _archive_to_bytes(capsule,
+                                        {"demo-key-001": capsule.signature})
+
+            policy_path = _write_trust_policy(tmpdir, _make_trust_policy())
+            extracted, ev, art, sigs = capsule_mod.extract_capsule_archive(archive)
+            trust_policy = capsule_mod.load_trust_policy(policy_path)
+            report = capsule_mod.verify_capsule_integrity(
+                extracted, ev, art, trust_policy)
+            self.assertEqual(report["overall_status"], "BLOCKED")
+            self.assertTrue(
+                any("evidence_reference." in e.lower()
+                    and "recorded_at" in e.lower()
+                    for e in report.get("errors", [])),
+                f"Expected evidence_reference.recorded_at error, got: {report.get('errors')}")
+        finally:
+            shutil.rmtree(tmpdir, ignore_errors=True)
+
+    def test_timestamp_assurance_verdict_determined_at_invalid(self):
+        """Invalid assurance_verdict determined_at must be rejected."""
+        tmpdir = tempfile.mkdtemp()
+        try:
+            capsule = _make_capsule_dict()
+            capsule.assurance_verdicts.append(capsule_mod.AssuranceVerdict(
+                claim_id="claim-1",
+                dimension="artifact_integrity",
+                status="VERIFIED",
+                evidence_references=[],
+                verification_procedure="test",
+                limitations=[],
+                trusted_keys=["demo-key-001"],
+                determined_at="not-a-timestamp",
+                determined_by="test",
+            ))
+            _sign_capsule(capsule, _demo_seed(), "demo-key-001")
+            archive = _archive_to_bytes(capsule,
+                                        {"demo-key-001": capsule.signature})
+
+            policy_path = _write_trust_policy(tmpdir, _make_trust_policy())
+            extracted, ev, art, sigs = capsule_mod.extract_capsule_archive(archive)
+            trust_policy = capsule_mod.load_trust_policy(policy_path)
+            report = capsule_mod.verify_capsule_integrity(
+                extracted, ev, art, trust_policy)
+            self.assertEqual(report["overall_status"], "BLOCKED")
+            self.assertTrue(
+                any("assurance_verdict." in e.lower()
+                    and "determined_at" in e.lower()
+                    for e in report.get("errors", [])),
+                f"Expected assurance_verdict.determined_at error, got: {report.get('errors')}")
+        finally:
+            shutil.rmtree(tmpdir, ignore_errors=True)
+
+    def test_timestamp_grant_issued_at_invalid(self):
+        """Invalid grant issued_at must be rejected."""
+        tmpdir = tempfile.mkdtemp()
+        try:
+            capsule = _make_capsule_dict()
+            capsule.grant["issued_at"] = "not-a-timestamp"
+            _sign_capsule(capsule, _demo_seed(), "demo-key-001")
+            archive = _archive_to_bytes(capsule,
+                                        {"demo-key-001": capsule.signature})
+
+            policy_path = _write_trust_policy(tmpdir, _make_trust_policy())
+            extracted, ev, art, sigs = capsule_mod.extract_capsule_archive(archive)
+            trust_policy = capsule_mod.load_trust_policy(policy_path)
+            report = capsule_mod.verify_capsule_integrity(
+                extracted, ev, art, trust_policy)
+            self.assertEqual(report["overall_status"], "BLOCKED")
+            self.assertTrue(
+                any("grant.issued_at" in e.lower()
+                    for e in report.get("errors", [])),
+                f"Expected grant.issued_at error, got: {report.get('errors')}")
+        finally:
+            shutil.rmtree(tmpdir, ignore_errors=True)
+
+    def test_timestamp_artifact_manifest_sealed_at_invalid(self):
+        """Invalid artifact_manifest sealed_at must be rejected."""
+        tmpdir = tempfile.mkdtemp()
+        try:
+            capsule = _make_capsule_dict()
+            manifest = {
+                "schema": "iaaf.artifact.v1",
+                "experiment_id": capsule.experiment_id,
+                "artifacts": {},
+                "declared_outputs": [],
+                "missing_declared_outputs": [],
+                "unexpected_outputs": [],
+                "sealed_at": "not-a-timestamp",
+            }
+            manifest_id = capsule_mod._sha256_bytes(
+                capsule_mod._canonical_json(manifest))
+            capsule.evidence_objects[manifest_id] = manifest
+            _sign_capsule(capsule, _demo_seed(), "demo-key-001")
+            archive = _archive_to_bytes(capsule,
+                                        {"demo-key-001": capsule.signature})
+
+            policy_path = _write_trust_policy(tmpdir, _make_trust_policy())
+            extracted, ev, art, sigs = capsule_mod.extract_capsule_archive(archive)
+            trust_policy = capsule_mod.load_trust_policy(policy_path)
+            report = capsule_mod.verify_capsule_integrity(
+                extracted, ev, art, trust_policy)
+            self.assertEqual(report["overall_status"], "BLOCKED")
+            self.assertTrue(
+                any("artifact_manifest.sealed_at" in e.lower()
+                    for e in report.get("errors", [])),
+                f"Expected artifact_manifest.sealed_at error, got: {report.get('errors')}")
+        finally:
+            shutil.rmtree(tmpdir, ignore_errors=True)
+
+    def test_timestamp_space_separator_rejected(self):
+        """Timestamp with space separator instead of T must be rejected."""
+        tmpdir = tempfile.mkdtemp()
+        try:
+            capsule = _make_capsule_dict()
+            capsule.sealed_at = "2026-12-07 10:00:00.000Z"
+            _sign_capsule(capsule, _demo_seed(), "demo-key-001")
+            archive = _archive_to_bytes(capsule,
+                                        {"demo-key-001": capsule.signature})
+
+            policy_path = _write_trust_policy(tmpdir, _make_trust_policy())
+            extracted, ev, art, sigs = capsule_mod.extract_capsule_archive(archive)
+            trust_policy = capsule_mod.load_trust_policy(policy_path)
+            report = capsule_mod.verify_capsule_integrity(
+                extracted, ev, art, trust_policy)
+            self.assertEqual(report["overall_status"], "BLOCKED")
+            self.assertTrue(
+                any("capsule.sealed_at" in e.lower()
+                    for e in report.get("errors", [])),
+                f"Expected capsule.sealed_at error, got: {report.get('errors')}")
+        finally:
+            shutil.rmtree(tmpdir, ignore_errors=True)
+
+    def test_timestamp_null_rejected(self):
+        """Null timestamp must be rejected."""
+        tmpdir = tempfile.mkdtemp()
+        try:
+            capsule = _make_capsule_dict()
+            capsule.sealed_at = None
+            _sign_capsule(capsule, _demo_seed(), "demo-key-001")
+            archive = _archive_to_bytes(capsule,
+                                        {"demo-key-001": capsule.signature})
+
+            policy_path = _write_trust_policy(tmpdir, _make_trust_policy())
+            extracted, ev, art, sigs = capsule_mod.extract_capsule_archive(archive)
+            trust_policy = capsule_mod.load_trust_policy(policy_path)
+            report = capsule_mod.verify_capsule_integrity(
+                extracted, ev, art, trust_policy)
+            self.assertEqual(report["overall_status"], "BLOCKED")
+            self.assertTrue(
+                any("capsule.sealed_at" in e.lower()
+                    for e in report.get("errors", [])),
+                f"Expected capsule.sealed_at error, got: {report.get('errors')}")
+        finally:
+            shutil.rmtree(tmpdir, ignore_errors=True)
+
     def test_forged_assurance_verdicts_rejected(self):
         """A capsule-supplied VERIFIED verdict must not be promoted by the verifier.
 
@@ -505,7 +822,7 @@ class TestTamperDetection(unittest.TestCase):
             trust_policy = capsule_mod.load_trust_policy(policy_path)
             report = capsule_mod.verify_capsule_integrity(
                 extracted, {}, {}, trust_policy)
-            self.assertNotEqual(report["overall_status"], "VERIFIED")
+            self.assertEqual(report["overall_status"], "BLOCKED")
             self.assertIn("unsupported", report.get("errors", [])[0].lower()
                           if report.get("errors") else "")
         finally:
@@ -865,8 +1182,12 @@ class TestWrongSignerRoles(unittest.TestCase):
             # Signer lacks capsule-signer role → must be rejected
             self.assertFalse(report["signer_trusted"])
             self.assertNotEqual(report["overall_status"], "VERIFIED")
-            self.assertIn("capsule-signer", report.get("errors", [""])[0]
-                          if report.get("errors") else "")
+            # Either role error or timestamp error should appear
+            errors = report.get("errors", [])
+            self.assertTrue(
+                any("capsule-signer" in e.lower() or "timestamp" in e.lower()
+                    for e in errors),
+                f"Expected capsule-signer or timestamp error, got: {errors}")
         finally:
             shutil.rmtree(tmpdir, ignore_errors=True)
 

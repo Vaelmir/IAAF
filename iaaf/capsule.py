@@ -606,28 +606,79 @@ def verify_capsule_integrity(capsule: Capsule, evidence_files: dict[str, bytes],
         report["overall_status"] = "BLOCKED"
         return report
 
-    # Validate timestamps
-    from datetime import datetime, timezone
-    for ts_field in ("sealed_at",):
-        ts = getattr(capsule, ts_field, None)
-        if ts is None or not isinstance(ts, str) or not ts:
+    # Validate timestamps across all protocol objects.
+    # RFC3339-compatible: must start with date-time, may include timezone offset,
+    # no space or arbitrary-character separators instead of T.
+    from datetime import datetime
+
+    def _validate_timestamp(ts_value, ts_name: str) -> bool:
+        """Validate a single timestamp value. Returns True if valid."""
+        if ts_value is None or not isinstance(ts_value, str) or not ts_value:
             report["errors"].append(
-                f"missing or invalid timestamp in {ts_field}: {ts!r}")
+                f"missing or invalid timestamp in {ts_name}: {ts_value!r}")
             report["overall_status"] = "BLOCKED"
-            return report
+            return False
+        # Reject non-T separators (e.g. space) before fromisoformat accepts them
+        if len(ts_value) < 10 or ts_value[4] != "-" or ts_value[7] != "-" or ts_value[10] != "T":
+            report["errors"].append(
+                f"malformed timestamp in {ts_name}: {ts_value!r}")
+            report["overall_status"] = "BLOCKED"
+            return False
         try:
-            # Python 3.11+ fromisoformat handles 'Z' and offsets
-            parsed = datetime.fromisoformat(ts)
-            if parsed.tzinfo is None:
-                report["errors"].append(
-                    f"timestamp missing timezone in {ts_field}: {ts}")
-                report["overall_status"] = "BLOCKED"
-                return report
+            parsed = datetime.fromisoformat(ts_value)
         except ValueError as e:
             report["errors"].append(
-                f"malformed timestamp in {ts_field}: {ts} ({e})")
+                f"malformed timestamp in {ts_name}: {ts_value} ({e})")
             report["overall_status"] = "BLOCKED"
-            return report
+            return False
+        if parsed.tzinfo is None:
+            report["errors"].append(
+                f"timestamp missing timezone in {ts_name}: {ts_value}")
+            report["overall_status"] = "BLOCKED"
+            return False
+        return True
+
+    # Capsule-level timestamp
+    _validate_timestamp(capsule.sealed_at, "capsule.sealed_at")
+
+    # Charter timestamps
+    charter = capsule.charter
+    if charter:
+        for ts_field in ("sealed_at", "issued_at", "created_at"):
+            ts = charter.get(ts_field)
+            _validate_timestamp(ts, f"charter.{ts_field}")
+
+    # Grant timestamps
+    grant = capsule.grant
+    if grant:
+        for ts_field in ("issued_at", "created_at", "expires_at"):
+            ts = grant.get(ts_field)
+            _validate_timestamp(ts, f"grant.{ts_field}")
+
+    # Claim timestamps
+    for claim in capsule.claims:
+        ts = claim.get("created_at") if isinstance(claim, dict) else getattr(claim, "created_at", None)
+        _validate_timestamp(ts, f"claim.{claim.claim_id if isinstance(claim, Claim) else 'unknown'}.created_at")
+
+    # Evidence reference timestamps
+    for ref in capsule.evidence_references:
+        ts = ref.recorded_at if hasattr(ref, "recorded_at") else ref.get("recorded_at")
+        _validate_timestamp(ts, f"evidence_reference.{ref.evidence_id if hasattr(ref, 'evidence_id') else 'unknown'}.recorded_at")
+
+    # Assurance verdict timestamps
+    for verdict in capsule.assurance_verdicts:
+        ts = verdict.determined_at if hasattr(verdict, "determined_at") else verdict.get("determined_at")
+        _validate_timestamp(ts, f"assurance_verdict.{verdict.claim_id if isinstance(verdict, AssuranceVerdict) else 'unknown'}.determined_at")
+
+    # Artifact manifest timestamps
+    manifest = None
+    for ev_obj in capsule.evidence_objects.values():
+        if ev_obj.get("schema") == "iaaf.artifact.v1":
+            manifest = ev_obj
+            break
+    if manifest:
+        ts = manifest.get("sealed_at")
+        _validate_timestamp(ts, "artifact_manifest.sealed_at")
 
     # 1. Verify signature
     public_key = trust_policy.public_key_for(capsule.key_id)
@@ -754,6 +805,44 @@ def verify_capsule_integrity(capsule: Capsule, evidence_files: dict[str, bytes],
         for name in sorted(unexpected):
             report["errors"].append(f"unexpected artifact file: {name}")
             report["artifacts_valid"] = False
+
+    # 4b. Charter experiment identity must match capsule experiment_id.
+    charter = capsule.charter
+    if charter:
+        charter_exp = charter.get("experiment_id")
+        if not isinstance(charter_exp, str) or not charter_exp:
+            report["errors"].append("charter missing experiment_id")
+            report["evidence_valid"] = False
+        elif charter_exp != capsule.experiment_id:
+            report["errors"].append(
+                f"charter experiment_id {charter_exp} does not match "
+                f"capsule experiment_id {capsule.experiment_id}")
+            report["evidence_valid"] = False
+
+    # 4c. Grant experiment identity must match capsule experiment_id.
+    grant = capsule.grant
+    if grant:
+        grant_exp = grant.get("experiment_id")
+        if not isinstance(grant_exp, str) or not grant_exp:
+            report["errors"].append("grant missing experiment_id")
+            report["evidence_valid"] = False
+        elif grant_exp != capsule.experiment_id:
+            report["errors"].append(
+                f"grant experiment_id {grant_exp} does not match "
+                f"capsule experiment_id {capsule.experiment_id}")
+            report["evidence_valid"] = False
+
+    # 4d. Every claim's experiment_id must match capsule experiment_id.
+    for claim in capsule.claims:
+        claim_exp = claim.get("experiment_id") if isinstance(claim, dict) else getattr(claim, "experiment_id", None)
+        if not isinstance(claim_exp, str) or not claim_exp:
+            report["errors"].append(f"claim missing experiment_id")
+            report["evidence_valid"] = False
+        elif claim_exp != capsule.experiment_id:
+            report["errors"].append(
+                f"claim experiment_id {claim_exp} does not match "
+                f"capsule experiment_id {capsule.experiment_id}")
+            report["evidence_valid"] = False
 
     # Missing required evidence cannot become VERIFIED
     if not report["evidence_valid"]:

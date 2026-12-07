@@ -171,3 +171,43 @@ Windows runner).
 Host-side tests: 192 pass (148 original + 44 capsule tests).
 Sandbox-backed tests not rerun during release hardening (require provisioned
 Windows runner).
+
+## v0.1.5-alpha (released)
+
+### Fixed
+- **Critical: Complete experiment identity validation.** Charter, grant, and
+  every claim's `experiment_id` must match the capsule's `experiment_id`.
+  Missing, null, empty, or mismatched identifiers cause rejection. Multiple
+  artifact manifests are rejected.
+- **Critical: Canonical timestamp validation across all protocol objects.**
+  `capsule.sealed_at`, `charter.sealed_at`/`issued_at`, `grant.issued_at`,
+  `claim.created_at`, `evidence_reference.recorded_at`,
+  `assurance_verdict.determined_at`, and `artifact_manifest.sealed_at` are all
+  validated via strict ISO-8601 parsing via `datetime.fromisoformat()`.
+  Null, non-string, empty, impossible calendar values, missing timezones,
+  non-T separators, and invalid offsets all produce BLOCKED.
+- **Regression assertion corrections.** `test_unknown_protocol_version` now
+  asserts exact `BLOCKED` status. `test_cross_experiment_substitution` now
+  asserts `signature_valid=True`, `signer_trusted=True`,
+  `evidence_valid=False`, and `overall_status=BLOCKED`.
+- **Malformed input resilience.** `Capsule.from_dict` and
+  `verify_capsule_integrity` handle malformed JSON structures, wrong object
+  types, invalid evidence objects, and malformed reference fields without
+  uncaught exceptions, returning structured BLOCKED reports instead.
+- **Archive security regression tests retained.** Aggregate size (>200 MB),
+  compression ratio (>100x), duplicate members, path traversal (backslash
+  and forward slash), Windows drive-qualified paths, UNC paths, symlinks.
+
+### Changed
+- `iaaf/capsule.py` — complete identity validation across charter, grant,
+  claims, manifest, and evidence objects; shared canonical timestamp
+  validation function applied to all protocol timestamps; malformed input
+  handling without uncaught exceptions
+- `tests/test_capsule.py` — 55 tests (up from 44), including identity
+  mismatch tests for charter/grant/claims, timestamp validation across all
+  protocol objects, exact BLOCKED assertions
+
+### Testing note
+Host-side tests: 203 pass (148 original + 55 capsule tests).
+Sandbox-backed tests not rerun during release hardening (require provisioned
+Windows runner).
