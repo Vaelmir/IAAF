@@ -6,6 +6,7 @@ verification) rather than mocks.
 
 import os
 import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -138,7 +139,7 @@ class TestIntegration(unittest.TestCase):
 
     def test_11_timeout_kills_process_tree(self):
         # child sleeps longer than timeout; must be killed and reported timed_out
-        res = run_with_timeout(["py", "-c", "import time; time.sleep(30)"],
+        res = run_with_timeout([sys.executable, "-c", "import time; time.sleep(30)"],
                                timeout_s=1)
         self.assertTrue(res.timed_out)
 

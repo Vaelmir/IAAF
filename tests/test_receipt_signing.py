@@ -1,5 +1,6 @@
 import os
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -67,7 +68,7 @@ class TestCredentialIsolation(unittest.TestCase):
         # run a child that dumps whether it can see private material
         code = ("import os,sys;"
                 "print('PRIV' if os.environ.get('IAAF_ANCHOR_PRIVATE_SEED') else 'NOPRIV')")
-        res = subprocess.run(["py", "-c", code], capture_output=True, text=True,
+        res = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True,
                              stdin=subprocess.DEVNULL, timeout=30)
         self.assertIn("NOPRIV", res.stdout)
 

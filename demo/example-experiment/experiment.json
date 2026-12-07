@@ -43,24 +43,7 @@
       "created_by": "iaaf-demo"
     }
   ],
-  "evidence_references": [
-    {
-      "claim_id": "claim-metric-001",
-      "evidence_id": "",
-      "evidence_type": "artifact_manifest",
-      "supports": true,
-      "sufficiency": "sufficient",
-      "recorded_at": "2026-12-07T10:00:00.000Z"
-    },
-    {
-      "claim_id": "claim-metric-001",
-      "evidence_id": "",
-      "evidence_type": "execution_identity",
-      "supports": true,
-      "sufficiency": "insufficient",
-      "recorded_at": "2026-12-07T10:00:00.000Z"
-    }
-  ],
+  "evidence_references": [],
   "assurance_verdicts": [
     {
       "claim_id": "claim-metric-001",

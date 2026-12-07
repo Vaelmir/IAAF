@@ -93,3 +93,38 @@ Sandbox-backed tests not rerun during release hardening.
 Host-side tests: 173 pass (148 original + 25 capsule tests).
 Sandbox-backed tests not rerun during release hardening (require provisioned
 Windows runner).
+
+## v0.1.3-alpha (released)
+
+### Fixed
+- **Critical: Cross-experiment evidence binding.** The verifier now checks
+  that artifact manifest experiment_id matches capsule experiment_id, every
+  evidence reference resolves to an existing evidence object, referenced
+  evidence belongs to the same experiment, unexpected artifact files are
+  rejected, and missing required evidence prevents VERIFIED status.
+- **Critical: Timestamp validation strengthened.** Replaced regex-only
+  validation with strict ISO-8601 datetime parsing via
+  `datetime.fromisoformat()`. Rejects impossible calendar values
+  (month 99, day 30 in February, hour 99, etc.), missing timezones, and
+  malformed fractional seconds. Invalid timestamps produce BLOCKED.
+- **Critical: Unsupported protocol versions.** Unknown capsule schema
+  versions now produce explicit BLOCKED with a clear error, not UNKNOWN.
+- **Signer role tests strengthened.** Evaluator-only signing keys are
+  rejected; unknown signers are rejected; untrusted signers are rejected;
+  correctly authorized capsule signers pass signature verification.
+- **Archive security regression tests.** Added tests for aggregate size,
+  compression ratio, duplicate members, path traversal (backslash and
+  forward slash), Windows drive-qualified paths, UNC paths, and symlinks.
+- Removed duplicate TestCanonicalJSON class.
+
+### CI
+- Ubuntu host tests: `py` replaced with `sys.executable` in
+  `tests/test_integration.py` and `tests/test_receipt_signing.py`
+- Windows host tests: use `shell: bash` to avoid PowerShell line
+  continuation issues
+- Sandbox tests remain separate, requiring self-hosted Windows runner
+
+### Testing note
+Host-side tests: 187 pass (148 original + 39 capsule tests).
+Sandbox-backed tests not rerun during release hardening (require provisioned
+Windows runner).

@@ -606,16 +606,23 @@ def verify_capsule_integrity(capsule: Capsule, evidence_files: dict[str, bytes],
         return report
 
     # Validate timestamps
-    import re
-    _ISO8601_RE = re.compile(
-        r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})$"
-    )
+    from datetime import datetime, timezone
     for ts_field in ("sealed_at",):
         ts = getattr(capsule, ts_field, None)
-        if ts is not None and not _ISO8601_RE.match(ts):
-            report["errors"].append(
-                f"malformed timestamp in {ts_field}: {ts}")
-            return report
+        if ts is not None:
+            try:
+                # Python 3.11+ fromisoformat handles 'Z' and offsets
+                parsed = datetime.fromisoformat(ts)
+                if parsed.tzinfo is None:
+                    report["errors"].append(
+                        f"timestamp missing timezone in {ts_field}: {ts}")
+                    report["overall_status"] = "BLOCKED"
+                    return report
+            except ValueError as e:
+                report["errors"].append(
+                    f"malformed timestamp in {ts_field}: {ts} ({e})")
+                report["overall_status"] = "BLOCKED"
+                return report
 
     # 1. Verify signature
     public_key = trust_policy.public_key_for(capsule.key_id)
@@ -687,7 +694,53 @@ def verify_capsule_integrity(capsule: Capsule, evidence_files: dict[str, bytes],
             all_evidence_valid = False
     report["evidence_valid"] = all_evidence_valid
 
-    # 4. Compute per-dimension assurance statuses
+    # 4. Cross-experiment evidence binding checks
+    # The artifact manifest's experiment_id must match the capsule's
+    manifest = None
+    for ev_obj in capsule.evidence_objects.values():
+        if ev_obj.get("schema") == "iaaf.artifact.v1":
+            manifest = ev_obj
+            break
+    if manifest:
+        manifest_exp = manifest.get("experiment_id")
+        if manifest_exp is not None and manifest_exp != capsule.experiment_id:
+            report["errors"].append(
+                f"artifact manifest experiment_id {manifest_exp} does not match "
+                f"capsule experiment_id {capsule.experiment_id}")
+            report["evidence_valid"] = False
+    else:
+        # No manifest means we can't cross-check, but we already flagged it
+        pass
+
+    # Every evidence reference must resolve to an existing evidence object
+    # and belong to the same experiment.
+    for ref in capsule.evidence_references:
+        ref_evidence = capsule.evidence_objects.get(ref.evidence_id)
+        if ref_evidence is None:
+            report["errors"].append(
+                f"evidence reference {ref.evidence_id} not found in capsule")
+            report["evidence_valid"] = False
+            continue
+        ref_exp = ref_evidence.get("experiment_id")
+        if ref_exp is not None and ref_exp != capsule.experiment_id:
+            report["errors"].append(
+                f"evidence {ref.evidence_id} experiment_id {ref_exp} does not match "
+                f"capsule experiment_id {capsule.experiment_id}")
+            report["evidence_valid"] = False
+
+    # Unexpected artifact files (present on disk but not declared in manifest)
+    if manifest:
+        declared = set(manifest.get("artifacts", {}).keys())
+        unexpected = set(artifact_files.keys()) - declared
+        for name in sorted(unexpected):
+            report["errors"].append(f"unexpected artifact file: {name}")
+            report["artifacts_valid"] = False
+
+    # Missing required evidence cannot become VERIFIED
+    if not report["evidence_valid"]:
+        report["artifacts_valid"] = False
+
+    # 5. Compute per-dimension assurance statuses
     dimensions = {}
     for dim in DIMENSIONS:
         dim_status = _compute_dimension_status(
@@ -723,6 +776,10 @@ def verify_capsule_integrity(capsule: Capsule, evidence_files: dict[str, bytes],
             overall = "CONTRADICTED"
         elif overall in ("INFERRED", "UNKNOWN"):
             overall = "BLOCKED"
+    # Explicit errors (unsupported schema, malformed timestamp, etc.) are
+    # active verification failures -> BLOCKED
+    if report["errors"]:
+        overall = "BLOCKED"
     report["overall_status"] = overall
 
     return report

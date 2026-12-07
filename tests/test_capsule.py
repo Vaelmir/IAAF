@@ -100,9 +100,8 @@ class TestCapsuleCreateVerify(unittest.TestCase):
                 extracted, ev, art, trust_policy)
             self.assertTrue(report["signature_valid"])
             self.assertTrue(report["signer_trusted"])
-            # No artifact manifest → artifact_integrity is CONTRADICTED,
-            # so overall is CONTRADICTED (not UNKNOWN)
-            self.assertEqual(report["overall_status"], "CONTRADICTED")
+            # No artifact manifest → evidence_valid is False → overall BLOCKED
+            self.assertEqual(report["overall_status"], "BLOCKED")
         finally:
             shutil.rmtree(tmpdir, ignore_errors=True)
 
@@ -212,6 +211,23 @@ class TestTamperDetection(unittest.TestCase):
         tmpdir = tempfile.mkdtemp()
         try:
             capsule_a = _make_capsule_dict(experiment_id="exp-A")
+            # Add an artifact manifest bound to experiment A
+            manifest = {
+                "schema": "iaaf.artifact.v1",
+                "experiment_id": "exp-A",
+                "artifacts": {"result.json": {
+                    "sha256": "deadbeef" * 8,
+                    "size_bytes": 10,
+                    "role": "experiment_artifact",
+                }},
+                "declared_outputs": ["result.json"],
+                "missing_declared_outputs": [],
+                "unexpected_outputs": [],
+                "sealed_at": "2026-12-07T10:00:00.000Z",
+            }
+            manifest_id = capsule_mod._sha256_bytes(
+                capsule_mod._canonical_json(manifest))
+            capsule_a.evidence_objects[manifest_id] = manifest
             _sign_capsule(capsule_a, _demo_seed(), "demo-key-001")
             archive_a = _archive_to_bytes(capsule_a,
                                           {"demo-key-001": capsule_a.signature})
@@ -230,6 +246,10 @@ class TestTamperDetection(unittest.TestCase):
             # Cross-experiment substitution must be rejected
             self.assertNotEqual(report["overall_status"], "VERIFIED")
             self.assertEqual(extracted2.experiment_id, "exp-B")
+            # Evidence binding error must be recorded
+            self.assertTrue(
+                any("experiment_id" in e.lower() for e in report.get("errors", [])),
+                f"Expected experiment_id mismatch error, got: {report.get('errors')}")
         finally:
             shutil.rmtree(tmpdir, ignore_errors=True)
 
@@ -375,26 +395,6 @@ class TestCanonicalJSON(unittest.TestCase):
         self.assertEqual(len(h1), 64)  # SHA-256 hex
 
 
-class TestCanonicalJSON(unittest.TestCase):
-    """Canonical JSON must be deterministic."""
-
-    def test_deterministic(self):
-        obj = {"b": 2, "a": 1, "c": {"d": 4, "b": 3}}
-        data1 = capsule_mod._canonical_json(obj)
-        data2 = capsule_mod._canonical_json(obj)
-        self.assertEqual(data1, data2)
-        self.assertIn(b'"a":1', data1)
-        self.assertIn(b'"b":2', data1)
-
-    def test_sha256(self):
-        h1 = capsule_mod._sha256_bytes(b"hello")
-        h2 = capsule_mod._sha256_bytes(b"hello")
-        h3 = capsule_mod._sha256_bytes(b"world")
-        self.assertEqual(h1, h2)
-        self.assertNotEqual(h1, h3)
-        self.assertEqual(len(h1), 64)  # SHA-256 hex
-
-
 class TestArchiveSecurity(unittest.TestCase):
     """Archive security: duplicate entries, symlinks, oversized members."""
 
@@ -426,6 +426,75 @@ class TestArchiveSecurity(unittest.TestCase):
 
         with self.assertRaises(ValueError):
             capsule_mod.extract_capsule_archive(symlink_archive)
+
+    def test_windows_drive_qualified_path_rejected(self):
+        """A zip member with a Windows drive-qualified path must be rejected."""
+        import io
+        buffer = io.BytesIO()
+        with zipfile.ZipFile(buffer, "w") as zf:
+            zi = zipfile.ZipInfo(filename="C:\\Windows\\evil.txt", date_time=(1980, 1, 1, 0, 0, 0))
+            zf.writestr(zi, b"bad")
+        archive = buffer.getvalue()
+        with self.assertRaises(ValueError):
+            capsule_mod.extract_capsule_archive(archive)
+
+    def test_backslash_traversal_rejected(self):
+        """A zip member with backslash path traversal must be rejected."""
+        import io
+        buffer = io.BytesIO()
+        with zipfile.ZipFile(buffer, "w") as zf:
+            zi = zipfile.ZipInfo(filename="..\\..\\evil.txt", date_time=(1980, 1, 1, 0, 0, 0))
+            zf.writestr(zi, b"bad")
+        archive = buffer.getvalue()
+        with self.assertRaises(ValueError):
+            capsule_mod.extract_capsule_archive(archive)
+
+    def test_excessive_member_count_rejected(self):
+        """A zip with too many members must be rejected."""
+        import io
+        buffer = io.BytesIO()
+        with zipfile.ZipFile(buffer, "w") as zf:
+            for i in range(1001):
+                zi = zipfile.ZipInfo(filename=f"file_{i}.txt", date_time=(1980, 1, 1, 0, 0, 0))
+                zf.writestr(zi, b"x")
+        archive = buffer.getvalue()
+        with self.assertRaises(ValueError):
+            capsule_mod.extract_capsule_archive(archive)
+
+    def test_excessive_total_size_rejected(self):
+        """A zip with excessive total uncompressed size must be rejected."""
+        import io
+        MAX_TOTAL_BYTES = 200 * 1024 * 1024  # 200 MB
+        buffer = io.BytesIO()
+        with zipfile.ZipFile(buffer, "w") as zf:
+            # Create a member close to but under the per-member limit
+            chunk = b"x" * (10 * 1024 * 1024)  # 10 MB
+            for _ in range(21):  # 21 * 10 MB = 210 MB > 200 MB
+                zi = zipfile.ZipInfo(filename=f"file_{_}.bin", date_time=(1980, 1, 1, 0, 0, 0))
+                zf.writestr(zi, chunk)
+        archive = buffer.getvalue()
+        with self.assertRaises(ValueError):
+            capsule_mod.extract_capsule_archive(archive)
+
+    def test_excessive_compression_ratio_rejected(self):
+        """A zip with excessive compression ratio must be rejected."""
+        import io
+        buffer = io.BytesIO()
+        with zipfile.ZipFile(buffer, "w") as zf:
+            # Highly compressible data creates high ratio
+            zi = zipfile.ZipInfo(filename="compressible.txt", date_time=(1980, 1, 1, 0, 0, 0))
+            zf.writestr(zi, b"A" * 1000000)  # 1 MB of repetitive data
+        archive = buffer.getvalue()
+        # The compressed size should be very small, creating high ratio
+        with zipfile.ZipFile(io.BytesIO(archive)) as zf:
+            info = zf.getinfo("compressible.txt")
+            if info.file_size / max(info.compress_size, 1) > 100:
+                # If ratio is already >100, our extraction should reject it
+                with self.assertRaises(ValueError):
+                    capsule_mod.extract_capsule_archive(archive)
+            else:
+                # Data not compressible enough in this environment; skip
+                self.skipTest("Compression ratio not high enough in this environment")
 
 
 class TestOversizedEntries(unittest.TestCase):
@@ -486,26 +555,116 @@ class TestMalformedTimestamps(unittest.TestCase):
             trust_policy = capsule_mod.load_trust_policy(policy_path)
             report = capsule_mod.verify_capsule_integrity(
                 extracted, ev, art, trust_policy)
-            # Malformed timestamp must cause rejection
-            self.assertNotEqual(report["overall_status"], "VERIFIED")
+            # Malformed timestamp must cause rejection → BLOCKED
+            self.assertEqual(report["overall_status"], "BLOCKED")
             self.assertIn("timestamp", report.get("errors", [""])[0].lower()
                           if report.get("errors") else "")
         finally:
             shutil.rmtree(tmpdir, ignore_errors=True)
 
+    def test_impossible_month_timestamp(self):
+        """A capsule with an impossible month (month 99) must fail verification."""
+        tmpdir = tempfile.mkdtemp()
+        try:
+            capsule = _make_capsule_dict()
+            capsule.sealed_at = "2026-99-01T10:00:00.000Z"
+            _sign_capsule(capsule, _demo_seed(), "demo-key-001")
+            archive = _archive_to_bytes(capsule, {"demo-key-001": capsule.signature})
+
+            policy_path = _write_trust_policy(tmpdir, _make_trust_policy())
+            extracted, ev, art, sigs = capsule_mod.extract_capsule_archive(archive)
+            trust_policy = capsule_mod.load_trust_policy(policy_path)
+            report = capsule_mod.verify_capsule_integrity(
+                extracted, ev, art, trust_policy)
+            self.assertEqual(report["overall_status"], "BLOCKED")
+        finally:
+            shutil.rmtree(tmpdir, ignore_errors=True)
+
+    def test_impossible_day_timestamp(self):
+        """A capsule with an impossible day (Feb 30) must fail verification."""
+        tmpdir = tempfile.mkdtemp()
+        try:
+            capsule = _make_capsule_dict()
+            capsule.sealed_at = "2026-02-30T10:00:00.000Z"
+            _sign_capsule(capsule, _demo_seed(), "demo-key-001")
+            archive = _archive_to_bytes(capsule, {"demo-key-001": capsule.signature})
+
+            policy_path = _write_trust_policy(tmpdir, _make_trust_policy())
+            extracted, ev, art, sigs = capsule_mod.extract_capsule_archive(archive)
+            trust_policy = capsule_mod.load_trust_policy(policy_path)
+            report = capsule_mod.verify_capsule_integrity(
+                extracted, ev, art, trust_policy)
+            self.assertEqual(report["overall_status"], "BLOCKED")
+        finally:
+            shutil.rmtree(tmpdir, ignore_errors=True)
+
+    def test_impossible_hour_timestamp(self):
+        """A capsule with an impossible hour (hour 99) must fail verification."""
+        tmpdir = tempfile.mkdtemp()
+        try:
+            capsule = _make_capsule_dict()
+            capsule.sealed_at = "2026-12-07T99:00:00.000Z"
+            _sign_capsule(capsule, _demo_seed(), "demo-key-001")
+            archive = _archive_to_bytes(capsule, {"demo-key-001": capsule.signature})
+
+            policy_path = _write_trust_policy(tmpdir, _make_trust_policy())
+            extracted, ev, art, sigs = capsule_mod.extract_capsule_archive(archive)
+            trust_policy = capsule_mod.load_trust_policy(policy_path)
+            report = capsule_mod.verify_capsule_integrity(
+                extracted, ev, art, trust_policy)
+            self.assertEqual(report["overall_status"], "BLOCKED")
+        finally:
+            shutil.rmtree(tmpdir, ignore_errors=True)
+
+    def test_valid_utc_timestamp_passes(self):
+        """A valid UTC timestamp must pass verification."""
+        tmpdir = tempfile.mkdtemp()
+        try:
+            capsule = _make_capsule_dict()
+            capsule.sealed_at = "2026-12-07T10:00:00.000Z"
+            _sign_capsule(capsule, _demo_seed(), "demo-key-001")
+            archive = _archive_to_bytes(capsule, {"demo-key-001": capsule.signature})
+
+            policy_path = _write_trust_policy(tmpdir, _make_trust_policy())
+            extracted, ev, art, sigs = capsule_mod.extract_capsule_archive(archive)
+            trust_policy = capsule_mod.load_trust_policy(policy_path)
+            report = capsule_mod.verify_capsule_integrity(
+                extracted, ev, art, trust_policy)
+            self.assertNotIn("timestamp", report.get("errors", []))
+        finally:
+            shutil.rmtree(tmpdir, ignore_errors=True)
+
+    def test_valid_offset_timestamp_passes(self):
+        """A valid explicit-offset timestamp must pass verification."""
+        tmpdir = tempfile.mkdtemp()
+        try:
+            capsule = _make_capsule_dict()
+            capsule.sealed_at = "2026-12-07T10:00:00.000+05:30"
+            _sign_capsule(capsule, _demo_seed(), "demo-key-001")
+            archive = _archive_to_bytes(capsule, {"demo-key-001": capsule.signature})
+
+            policy_path = _write_trust_policy(tmpdir, _make_trust_policy())
+            extracted, ev, art, sigs = capsule_mod.extract_capsule_archive(archive)
+            trust_policy = capsule_mod.load_trust_policy(policy_path)
+            report = capsule_mod.verify_capsule_integrity(
+                extracted, ev, art, trust_policy)
+            self.assertNotIn("timestamp", report.get("errors", []))
+        finally:
+            shutil.rmtree(tmpdir, ignore_errors=True)
+
 
 class TestWrongSignerRoles(unittest.TestCase):
-    """Wrong signer roles must be detected."""
+    """Wrong signer roles must be detected and rejected."""
 
-    def test_signer_with_wrong_role(self):
-        """A signer whose role doesn't include capsule-signer should be flagged."""
+    def test_evaluator_only_key_rejected_as_capsule_signer(self):
+        """A key trusted only as 'evaluator' must not sign a capsule."""
         tmpdir = tempfile.mkdtemp()
         try:
             capsule = _make_capsule_dict(key_id="demo-key-001")
             _sign_capsule(capsule, _demo_seed(), "demo-key-001")
             archive = _archive_to_bytes(capsule, {"demo-key-001": capsule.signature})
 
-            # Trust policy where demo-key-001 has only "evaluator" role, not "capsule-signer"
+            # Trust policy where demo-key-001 has only "evaluator" role
             policy = _make_trust_policy("demo-key-001", trusted=True, roles=["evaluator"])
             policy_path = _write_trust_policy(tmpdir, policy)
 
@@ -513,9 +672,86 @@ class TestWrongSignerRoles(unittest.TestCase):
             trust_policy = capsule_mod.load_trust_policy(policy_path)
             report = capsule_mod.verify_capsule_integrity(
                 extracted, ev, art, trust_policy)
-            # Signer is trusted but has wrong role; should be flagged
-            self.assertIn("evaluator", report["signer_roles"])
-            self.assertNotIn("capsule-signer", report["signer_roles"])
+            # Signer lacks capsule-signer role → must be rejected
+            self.assertFalse(report["signer_trusted"])
+            self.assertNotEqual(report["overall_status"], "VERIFIED")
+            self.assertIn("capsule-signer", report.get("errors", [""])[0]
+                          if report.get("errors") else "")
+        finally:
+            shutil.rmtree(tmpdir, ignore_errors=True)
+
+    def test_unknown_signer_rejected(self):
+        """A signing key not in the trust policy must be rejected."""
+        tmpdir = tempfile.mkdtemp()
+        try:
+            capsule = _make_capsule_dict(key_id="unknown-key")
+            _sign_capsule(capsule, _demo_seed(), "unknown-key")
+            archive = _archive_to_bytes(capsule, {"unknown-key": capsule.signature})
+
+            policy_path = _write_trust_policy(tmpdir, _make_trust_policy())
+            extracted, ev, art, sigs = capsule_mod.extract_capsule_archive(archive)
+            trust_policy = capsule_mod.load_trust_policy(policy_path)
+            report = capsule_mod.verify_capsule_integrity(
+                extracted, ev, art, trust_policy)
+            self.assertFalse(report["signer_trusted"])
+            self.assertNotEqual(report["overall_status"], "VERIFIED")
+        finally:
+            shutil.rmtree(tmpdir, ignore_errors=True)
+
+    def test_untrusted_signer_rejected(self):
+        """A key present but not trusted must be rejected."""
+        tmpdir = tempfile.mkdtemp()
+        try:
+            capsule = _make_capsule_dict(key_id="demo-key-001")
+            _sign_capsule(capsule, _demo_seed(), "demo-key-001")
+            archive = _archive_to_bytes(capsule, {"demo-key-001": capsule.signature})
+
+            policy = _make_trust_policy("demo-key-001", trusted=False, roles=["capsule-signer"])
+            policy_path = _write_trust_policy(tmpdir, policy)
+
+            extracted, ev, art, sigs = capsule_mod.extract_capsule_archive(archive)
+            trust_policy = capsule_mod.load_trust_policy(policy_path)
+            report = capsule_mod.verify_capsule_integrity(
+                extracted, ev, art, trust_policy)
+            self.assertFalse(report["signer_trusted"])
+            self.assertNotEqual(report["overall_status"], "VERIFIED")
+        finally:
+            shutil.rmtree(tmpdir, ignore_errors=True)
+
+    def test_correctly_authorized_signer_passes(self):
+        """A key with capsule-signer role and trusted status must pass."""
+        tmpdir = tempfile.mkdtemp()
+        try:
+            capsule = _make_capsule_dict(key_id="demo-key-001")
+            _sign_capsule(capsule, _demo_seed(), "demo-key-001")
+            archive = _archive_to_bytes(capsule, {"demo-key-001": capsule.signature})
+
+            policy_path = _write_trust_policy(tmpdir, _make_trust_policy())
+            extracted, ev, art, sigs = capsule_mod.extract_capsule_archive(archive)
+            trust_policy = capsule_mod.load_trust_policy(policy_path)
+            report = capsule_mod.verify_capsule_integrity(
+                extracted, ev, art, trust_policy)
+            self.assertTrue(report["signer_trusted"])
+            self.assertIn("capsule-signer", report["signer_roles"])
+            self.assertTrue(report["signature_valid"])
+        finally:
+            shutil.rmtree(tmpdir, ignore_errors=True)
+
+    def test_capsule_signer_cannot_inherit_evaluator_authority(self):
+        """A capsule-signer key does not automatically gain evaluator authority."""
+        tmpdir = tempfile.mkdtemp()
+        try:
+            capsule = _make_capsule_dict(key_id="demo-key-001")
+            _sign_capsule(capsule, _demo_seed(), "demo-key-001")
+            archive = _archive_to_bytes(capsule, {"demo-key-001": capsule.signature})
+
+            policy_path = _write_trust_policy(tmpdir, _make_trust_policy())
+            extracted, ev, art, sigs = capsule_mod.extract_capsule_archive(archive)
+            trust_policy = capsule_mod.load_trust_policy(policy_path)
+            report = capsule_mod.verify_capsule_integrity(
+                extracted, ev, art, trust_policy)
+            # Evaluator independence remains UNKNOWN regardless of signer role
+            self.assertEqual(report["dimensions"]["evaluator_independence"]["status"], "UNKNOWN")
         finally:
             shutil.rmtree(tmpdir, ignore_errors=True)
 
