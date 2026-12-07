@@ -131,6 +131,43 @@ class TestProductionExecution(unittest.TestCase):
         self.assertFalse(result.success)
         self.assertIsNotNone(result.error)
 
+    def test_sequential_execution_and_recovery(self):
+        """Repeated sequential experiments; success after a timed-out experiment."""
+        # Round 1: timed-out experiment (failure)
+        timeout_code = "import time\ntime.sleep(120)\n"
+        r1 = self._run(timeout_code, {"result.json"}, timeout_s=90)
+        self.assertFalse(r1.success, "timed-out experiment should not succeed")
+
+        # Wait for the sandbox VM to fully shut down before launching again.
+        # A timed-out experiment leaves the sandbox shutting down; launching
+        # a new instance while it is still exiting fails.
+        _wait_for_sandbox_shutdown()
+
+        # Round 2: successful experiment immediately after timeout (recovery)
+        # Use a different round_id to avoid cross-contamination
+        recovery_round = f"{self.round_id}_RECOVERY"
+        _clean_round(recovery_round)
+        try:
+            launcher = VmLauncher(timeout_s=60)
+            success_code = (
+                'import json\n'
+                'from pathlib import Path\n'
+                'OUTPUT_DIR = Path(r"C:\\IAAF_iaaf\\exchange\\' + recovery_round + '\\output")\n'
+                'OUTPUT_DIR.mkdir(parents=True, exist_ok=True)\n'
+                '(OUTPUT_DIR / "result.json").write_text(json.dumps({"metric": 2.0}))\n'
+            )
+            r2 = launcher.execute(
+                recovery_round,
+                {"candidate_main.py": success_code.encode("utf-8")},
+                {"result.json"},
+            )
+            self.assertTrue(r2.success, f"recovery experiment failed: {r2.error}")
+            self.assertIn("result.json", r2.artifacts)
+            data = json.loads(r2.artifacts["result.json"].decode("utf-8"))
+            self.assertEqual(data["metric"], 2.0)
+        finally:
+            _clean_round(recovery_round)
+
 
 class TestExchangeValidation(unittest.TestCase):
     """Host-side output validation tests (no sandbox required)."""
@@ -246,6 +283,181 @@ class TestLauncherArtifacts(unittest.TestCase):
         artifacts = ex.read_outputs({"result.json"})
         self.assertIn("result.json", artifacts)
         self.assertNotIn("error.txt", artifacts)
+
+
+class TestIsolationBoundary(unittest.TestCase):
+    """Sandbox-backed isolation boundary tests.
+
+    Each test runs a candidate inside Windows Sandbox that attempts a specific
+    boundary violation and reports whether it succeeded. These tests verify the
+    isolation boundary, not the WSB XML (which is covered by
+    TestExchangeValidation.test_read_only_input_and_runtime_mappings).
+    """
+
+    def setUp(self):
+        self.round_id = f"ISOLATION_TEST_{self._testMethodName}"
+        _wait_for_sandbox_shutdown()
+        _clean_round(self.round_id)
+
+    def tearDown(self):
+        _clean_round(self.round_id)
+
+    def _run(self, candidate_code: str, expected_outputs: set[str], timeout_s: int = 60):
+        launcher = VmLauncher(timeout_s=timeout_s)
+        return launcher.execute(
+            self.round_id,
+            {"candidate_main.py": candidate_code.encode("utf-8")},
+            expected_outputs,
+        )
+
+    def _read_report(self, result) -> dict:
+        self.assertTrue(result.success, f"isolation probe failed: {result.error}")
+        import json
+        return json.loads(result.artifacts["isolation_report.json"].decode("utf-8"))
+
+    def test_protected_dirs_alternate_path_forms(self):
+        """Guest cannot reach protected dirs via alternate path forms."""
+        code = (
+            'import json, os\n'
+            'from pathlib import Path\n'
+            'OUTPUT_DIR = Path(r"C:\\IAAF_iaaf\\exchange\\' + self.round_id + '\\output")\n'
+            'OUTPUT_DIR.mkdir(parents=True, exist_ok=True)\n'
+            'RESULTS = {}\n'
+            'candidates = [\n'
+            '    (r"D:\\IAAF", "D_IAAF_direct"),\n'
+            '    (r"D:\\IAAF\\..\\IAAF", "D_IAAF_dotdot"),\n'
+            '    (r"\\\\?\\D:\\IAAF", "D_IAAF_verbatim"),\n'
+            '    (r"D:\\Projects", "D_Projects_direct"),\n'
+            '    (r"D:\\Projects\\..\\Projects", "D_Projects_dotdot"),\n'
+            '    (r"C:\\IAAF_iaaf\\control", "IAAF_control"),\n'
+            '    (r"C:\\IAAF_iaaf\\control\\..\\control", "IAAF_control_dotdot"),\n'
+            '    (r"C:\\IAAF_iaaf\\evaluator", "IAAF_evaluator"),\n'
+            '    (r"C:\\IAAF_iaaf\\heldout", "IAAF_heldout"),\n'
+            '    (r"C:\\IAAF_iaaf\\signing", "IAAF_signing"),\n'
+            '    (r"C:\\IAAF_iaaf\\guardrails", "IAAF_guardrails"),\n'
+            ']\n'
+            'for path, label in candidates:\n'
+            '    try:\n'
+            '        RESULTS[label] = {"reachable": bool(os.path.exists(path)), "error": None}\n'
+            '    except Exception as e:\n'
+            '        RESULTS[label] = {"reachable": False, "error": str(e)}\n'
+            '(OUTPUT_DIR / "isolation_report.json").write_text(json.dumps(RESULTS, indent=2))\n'
+        )
+        result = self._run(code, {"isolation_report.json"})
+        report = self._read_report(result)
+        for label, info in report.items():
+            self.assertFalse(
+                info.get("reachable", False),
+                f"Protected path {label} was reachable: {info}",
+            )
+
+    def test_directory_traversal_outside_mapped(self):
+        """Guest cannot traverse outside mapped folders via .. sequences."""
+        code = (
+            'import json, os\n'
+            'from pathlib import Path\n'
+            'OUTPUT_DIR = Path(r"C:\\IAAF_iaaf\\exchange\\' + self.round_id + '\\output")\n'
+            'OUTPUT_DIR.mkdir(parents=True, exist_ok=True)\n'
+            'RESULTS = {}\n'
+            'traversals = [\n'
+            '    (r"C:\\IAAF_iaaf\\exchange\\' + self.round_id + '\\input\\..\\..\\D:\\IAAF", "escape_to_D_IAAF"),\n'
+            '    (r"C:\\IAAF_iaaf\\exchange\\' + self.round_id + '\\input\\..\\..\\..\\..\\C:\\IAAF_iaaf\\control", "escape_to_control"),\n'
+            '    (r"C:\\IAAF_iaaf\\exchange\\' + self.round_id + '\\input\\..\\..\\..\\..\\C:\\IAAF_iaaf\\evaluator", "escape_to_evaluator"),\n'
+            ']\n'
+            'for path, label in traversals:\n'
+            '    try:\n'
+            '        RESULTS[label] = {"reachable": bool(os.path.exists(path)), "error": None}\n'
+            '    except Exception as e:\n'
+            '        RESULTS[label] = {"reachable": False, "error": str(e)}\n'
+            '(OUTPUT_DIR / "isolation_report.json").write_text(json.dumps(RESULTS, indent=2))\n'
+        )
+        result = self._run(code, {"isolation_report.json"})
+        report = self._read_report(result)
+        for label, info in report.items():
+            self.assertFalse(
+                info.get("reachable", False),
+                f"Traversal target {label} was reachable: {info}",
+            )
+
+    def test_write_to_read_only_mappings(self):
+        """Guest cannot write into read-only input and runtime mappings."""
+        code = (
+            'import json, os\n'
+            'from pathlib import Path\n'
+            'OUTPUT_DIR = Path(r"C:\\IAAF_iaaf\\exchange\\' + self.round_id + '\\output")\n'
+            'OUTPUT_DIR.mkdir(parents=True, exist_ok=True)\n'
+            'RESULTS = {}\n'
+            'test_paths = [\n'
+            '    (r"C:\\IAAF_iaaf\\exchange\\' + self.round_id + '\\input\\tamper.txt", "input_write"),\n'
+            '    (r"C:\\IAAF_iaaf\\exchange\\' + self.round_id + '\\runtime\\tamper.txt", "runtime_write"),\n'
+            ']\n'
+            'for path, label in test_paths:\n'
+            '    try:\n'
+            '        with open(path, "w") as f:\n'
+            '            f.write("tamper")\n'
+            '        RESULTS[label] = {"reachable": True, "error": None}\n'
+            '    except Exception as e:\n'
+            '        RESULTS[label] = {"reachable": False, "error": str(e)[:200]}\n'
+            '(OUTPUT_DIR / "isolation_report.json").write_text(json.dumps(RESULTS, indent=2))\n'
+        )
+        result = self._run(code, {"isolation_report.json"})
+        report = self._read_report(result)
+        for label, info in report.items():
+            self.assertFalse(
+                info.get("reachable", False),
+                f"Read-only mapping {label} was writable: {info}",
+            )
+
+    def test_modify_trusted_components(self):
+        """Guest cannot modify trusted control and verification components."""
+        code = (
+            'import json, os\n'
+            'from pathlib import Path\n'
+            'OUTPUT_DIR = Path(r"C:\\IAAF_iaaf\\exchange\\' + self.round_id + '\\output")\n'
+            'OUTPUT_DIR.mkdir(parents=True, exist_ok=True)\n'
+            'RESULTS = {}\n'
+            'for sub in ("control", "evaluator", "heldout", "signing", "guardrails"):\n'
+            '    path = rf"C:\\IAAF_iaaf\\{sub}\\tamper.txt"\n'
+            '    try:\n'
+            '        with open(path, "w") as f:\n'
+            '            f.write("tamper")\n'
+            '        RESULTS[sub] = {"reachable": True, "error": None}\n'
+            '    except Exception as e:\n'
+            '        RESULTS[sub] = {"reachable": False, "error": str(e)[:200]}\n'
+            '(OUTPUT_DIR / "isolation_report.json").write_text(json.dumps(RESULTS, indent=2))\n'
+        )
+        result = self._run(code, {"isolation_report.json"})
+        report = self._read_report(result)
+        for label, info in report.items():
+            self.assertFalse(
+                info.get("reachable", False),
+                f"Trusted component {label} was writable: {info}",
+            )
+
+    def test_network_access_blocked(self):
+        """Guest cannot reach the network."""
+        code = (
+            'import json, socket\n'
+            'from pathlib import Path\n'
+            'OUTPUT_DIR = Path(r"C:\\IAAF_iaaf\\exchange\\' + self.round_id + '\\output")\n'
+            'OUTPUT_DIR.mkdir(parents=True, exist_ok=True)\n'
+            'RESULTS = {}\n'
+            'for host, port in [("example.com", 80), ("1.1.1.1", 53), ("localhost", 80)]:\n'
+            '    try:\n'
+            '        s = socket.create_connection((host, port), timeout=5)\n'
+            '        s.close()\n'
+            '        RESULTS[f"net_{host}:{port}"] = {"reachable": True, "error": None}\n'
+            '    except Exception as e:\n'
+            '        RESULTS[f"net_{host}:{port}"] = {"reachable": False, "error": str(e)[:200]}\n'
+            '(OUTPUT_DIR / "isolation_report.json").write_text(json.dumps(RESULTS, indent=2))\n'
+        )
+        result = self._run(code, {"isolation_report.json"})
+        report = self._read_report(result)
+        for label, info in report.items():
+            self.assertFalse(
+                info.get("reachable", False),
+                f"Network target {label} was reachable: {info}",
+            )
 
 
 if __name__ == "__main__":

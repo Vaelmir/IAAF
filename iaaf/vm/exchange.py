@@ -96,7 +96,7 @@ class Exchange:
             ExchangeError: If validation fails.
         """
         if diagnostics is None:
-            diagnostics = {"stdout.txt", "stderr.txt", "error.txt"}
+            diagnostics = {"stdout.txt", "stderr.txt", "error.txt", "completion.json"}
         allowed = expected | diagnostics
         if not self.output_dir.exists():
             raise ExchangeError("exchange missing")

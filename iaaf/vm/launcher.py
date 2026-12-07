@@ -39,6 +39,7 @@ class LauncherResult:
     metrics: dict
     success: bool
     error: Optional[str] = None
+    execution_id: str = ""
 
 
 class VmLauncher:
@@ -154,8 +155,114 @@ class VmLauncher:
             # Launch Windows Sandbox
             launch(wsb_path, timeout_s=self.timeout_s, expected_outputs=expected_outputs, output_dir=ex.output_dir)
 
-            # Read and validate outputs. Diagnostics (stdout/stderr/error) are
-            # separated from declared experiment artifacts.
+            # Read and validate the explicit completion record written by the
+            # guest. This is bound to round_id, entry_point, execution_id,
+            # terminal status, output manifest, and output hashes. File
+            # stability alone is not accepted as proof of completion.
+            completion_path = ex.output_dir / "completion.json"
+            if not completion_path.exists():
+                return LauncherResult(
+                    round_id=round_id,
+                    returncode=-1,
+                    stdout="",
+                    stderr="",
+                    artifacts={},
+                    metrics={},
+                    success=False,
+                    error="completion record missing: guest did not signal completion",
+                )
+            try:
+                completion = json.loads(completion_path.read_bytes().decode("utf-8"))
+            except (json.JSONDecodeError, UnicodeDecodeError) as e:
+                return LauncherResult(
+                    round_id=round_id,
+                    returncode=-1,
+                    stdout="",
+                    stderr="",
+                    artifacts={},
+                    metrics={},
+                    success=False,
+                    error=f"completion record malformed: {e}",
+                )
+
+            # Validate completion record fields.
+            if completion.get("round_id") != round_id:
+                return LauncherResult(
+                    round_id=round_id,
+                    returncode=-1,
+                    stdout="",
+                    stderr="",
+                    artifacts={},
+                    metrics={},
+                    success=False,
+                    error="completion record round_id mismatch",
+                )
+            if completion.get("entry_point") != entry_point:
+                return LauncherResult(
+                    round_id=round_id,
+                    returncode=-1,
+                    stdout="",
+                    stderr="",
+                    artifacts={},
+                    metrics={},
+                    success=False,
+                    error="completion record entry_point mismatch",
+                )
+            if completion.get("terminal_status") != "completed":
+                return LauncherResult(
+                    round_id=round_id,
+                    returncode=-1,
+                    stdout="",
+                    stderr="",
+                    artifacts={},
+                    metrics={},
+                    success=False,
+                    error=f"completion record terminal status: {completion.get('terminal_status')}",
+                )
+
+            # Independently verify output manifest and hashes against files on disk.
+            declared = set(completion.get("output_manifest", []))
+            if declared != expected_outputs:
+                return LauncherResult(
+                    round_id=round_id,
+                    returncode=-1,
+                    stdout="",
+                    stderr="",
+                    artifacts={},
+                    metrics={},
+                    success=False,
+                    error="completion record output manifest mismatch",
+                )
+            for name, expected_hash in completion.get("output_hashes", {}).items():
+                p = ex.output_dir / name
+                if not p.exists():
+                    return LauncherResult(
+                        round_id=round_id,
+                        returncode=-1,
+                        stdout="",
+                        stderr="",
+                        artifacts={},
+                        metrics={},
+                        success=False,
+                        error=f"completion record references missing output: {name}",
+                    )
+                actual_hash = Exchange.digest(p.read_bytes())
+                if actual_hash != expected_hash:
+                    return LauncherResult(
+                        round_id=round_id,
+                        returncode=-1,
+                        stdout="",
+                        stderr="",
+                        artifacts={},
+                        metrics={},
+                        success=False,
+                        error=f"completion record hash mismatch for {name}",
+                    )
+
+            execution_id = completion.get("execution_id", "")
+
+            # Read and validate outputs. Diagnostics (stdout/stderr/error/completion)
+            # are separated from declared experiment artifacts.
             artifacts = ex.read_outputs(expected_outputs)
 
             # Capture diagnostic sidecars into the result for host-side inspection.
@@ -178,6 +285,7 @@ class VmLauncher:
                 metrics=metrics,
                 success=True,
                 error=error or None,
+                execution_id=execution_id,
             )
 
         except SandboxUnavailable:
@@ -225,16 +333,19 @@ class VmLauncher:
     def _build_launcher_script(self, entry_point: str, expected_outputs: set[str], round_id: str) -> str:
         """Build the launcher script that runs inside the sandbox."""
         # Convert expected_outputs to a list for the template, excluding
-        # diagnostic sidecars which are always allowed and handled separately.
-        diagnostic_files = {"stdout.txt", "stderr.txt", "error.txt"}
-        expected_list = sorted([o for o in expected_outputs if o not in diagnostic_files])
+        # diagnostic/protocol sidecars which are always allowed and handled separately.
+        sidecar_files = {"stdout.txt", "stderr.txt", "error.txt", "completion.json"}
+        expected_list = sorted([o for o in expected_outputs if o not in sidecar_files])
         return f'''"""Sandbox launcher - runs inside Windows Sandbox guest."""
 import sys
 import os
 import json
 import subprocess
 import traceback
+import hashlib
+import uuid
 from pathlib import Path
+from datetime import datetime, timezone
 
 # Guest paths (mapped from host)
 INPUT_DIR = Path(r"C:\\IAAF_iaaf\\exchange\\{round_id}\\input")
@@ -248,14 +359,36 @@ sys.path.insert(0, str(RUNTIME_DIR / "Lib" / "site-packages"))
 # Ensure output directory exists
 OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
 
+def sha256_file(path: Path) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(65536), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+def write_completion(terminal_status: str, execution_id: str, output_hashes: dict):
+    completion = {{
+        "round_id": "{round_id}",
+        "entry_point": "{entry_point}",
+        "execution_id": execution_id,
+        "terminal_status": terminal_status,
+        "output_manifest": {expected_list!r},
+        "output_hashes": output_hashes,
+        "timestamp_utc": datetime.now(timezone.utc).isoformat(),
+    }}
+    (OUTPUT_DIR / "completion.json").write_text(json.dumps(completion, indent=2), encoding="utf-8")
+
 def main():
     # Change to input directory to find candidate files
     os.chdir(INPUT_DIR)
+
+    execution_id = uuid.uuid4().hex
 
     # Import candidate module
     candidate_path = INPUT_DIR / "{entry_point}"
     if not candidate_path.exists():
         write_error(f"Candidate entry point not found: {{candidate_path}}")
+        write_completion("failed", execution_id, {{}})
         return 1
 
     # Execute candidate
@@ -273,23 +406,31 @@ def main():
 
         if result.returncode != 0:
             write_error(f"Candidate exited with code {{result.returncode}}")
+            write_completion("failed", execution_id, {{}})
             return result.returncode
 
         # Verify expected outputs exist (error.txt only on failure)
         required_outputs = {expected_list!r}
+        output_hashes = {{}}
         for expected in required_outputs:
             out_file = OUTPUT_DIR / expected
             if not out_file.exists():
                 write_error(f"Expected output missing: {{expected}}")
+                write_completion("failed", execution_id, {{}})
                 return 1
+            output_hashes[expected] = sha256_file(out_file)
 
+        # Write completion record only after all outputs are flushed and closed.
+        write_completion("completed", execution_id, output_hashes)
         return 0
 
     except subprocess.TimeoutExpired:
         write_error("Candidate execution timed out")
+        write_completion("failed", execution_id, {{}})
         return 1
     except Exception as e:
         write_error(f"Launcher exception: {{e}}\\\\n{{traceback.format_exc()}}")
+        write_completion("failed", execution_id, {{}})
         return 1
 
 def write_error(msg: str):

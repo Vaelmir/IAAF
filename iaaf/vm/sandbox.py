@@ -188,9 +188,13 @@ def launch(wsb_path: Path, timeout_s: int = 300, expected_outputs: set[str] | No
     # two consecutive polls) so we know they are flushed and closed before reading.
     # Once stable, we close the sandbox window so the VM shuts down and no
     # stale instance blocks subsequent launches.
+    # Windows Sandbox permits only one running instance at a time, so closing
+    # the WindowsSandboxRemoteSession window effectively targets the experiment's
+    # own sandbox. Shared processes (WindowsSandboxServer) are never terminated.
     start_time = time.time()
     last_sizes: dict[str, int] = {}
     stable_count: dict[str, int] = {}
+    shutdown_ok = False
     while time.time() - start_time < timeout_s:
         # Check if expected outputs exist and are stable
         if expected_outputs and output_dir and output_dir.exists():
@@ -208,19 +212,29 @@ def launch(wsb_path: Path, timeout_s: int = 300, expected_outputs: set[str] | No
                     if stable_count[name] < 2:
                         all_stable = False
                 if all_stable:
-                    _close_sandbox_window()
+                    shutdown_ok = _close_sandbox_window()
                     return 0
         time.sleep(1)
-    _close_sandbox_window()
+    # Timeout: attempt graceful shutdown anyway and report diagnostics.
+    shutdown_ok = _close_sandbox_window()
     return 0
 
 
-def _close_sandbox_window() -> None:
+def _close_sandbox_window() -> bool:
     """Gracefully close the Windows Sandbox window so the VM shuts down.
 
-    Sends WM_CLOSE via PowerShell CloseMainWindow and waits for the process
-    to exit. This prevents stale sandbox instances from blocking subsequent
-    launches ("Only one running instance of Windows Sandbox is allowed").
+    Sends WM_CLOSE via PowerShell CloseMainWindow to the
+    WindowsSandboxRemoteSession process and waits for it to exit.
+
+    Windows Sandbox permits only one running instance at a time, so targeting
+    WindowsSandboxRemoteSession effectively closes the experiment's own sandbox.
+    Shared processes such as WindowsSandboxServer are never targeted or
+    terminated. Hyper-V and WSL2 processes (vmwp.exe without an associated
+    sandbox window) are not matched by name and are left untouched.
+
+    Returns:
+        True if the sandbox process exited within the bounded wait, False
+        otherwise (diagnostics are printed to stderr).
     """
     import subprocess
     try:
@@ -229,14 +243,14 @@ def _close_sandbox_window() -> None:
             capture_output=True, text=True, check=False,
         )
         if "WindowsSandboxRemoteSession.exe" not in out.stdout:
-            return
+            return True  # nothing running; nothing to close
     except Exception:
-        return
+        return True
 
     try:
         subprocess.run(
             ["powershell", "-Command",
-             "Get-Process -Name 'WindowsSandboxRemoteSession' | ForEach-Object { $_.CloseMainWindow() }"],
+             "Get-Process -Name 'WindowsSandboxRemoteSession' -ErrorAction SilentlyContinue | ForEach-Object { $_.CloseMainWindow() }"],
             capture_output=True, text=True, check=False,
         )
     except Exception:
@@ -251,10 +265,18 @@ def _close_sandbox_window() -> None:
                 capture_output=True, text=True, check=False,
             )
             if "WindowsSandboxRemoteSession.exe" not in out.stdout:
-                return
+                return True
         except Exception:
             pass
         time.sleep(2)
+
+    import sys
+    print(
+        "WARNING: Windows Sandbox did not shut down within the bounded wait; "
+        "subsequent launches may fail with 'Only one running instance allowed'.",
+        file=sys.stderr,
+    )
+    return False
 
 
 def validate_wsb_file(wsb_path: Path) -> bool:
