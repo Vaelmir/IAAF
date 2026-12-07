@@ -210,6 +210,7 @@ class VmLauncher:
 import sys
 import os
 import json
+import subprocess
 import traceback
 from pathlib import Path
 

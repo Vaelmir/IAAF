@@ -48,12 +48,17 @@ class SandboxConfig:
     memory_mb: int = DEFAULT_MEMORY_MB
 
     def to_xml(self) -> str:
+        # Extract round_id from the path (parent of input_dir)
+        round_id = self.input_dir.parent.name
         mapped = [
             f"      <MappedFolder><HostFolder>{escape(str(self.input_dir))}</HostFolder>"
+            f"<SandboxFolder>C:\\IAAF_iaaf\\exchange\\{round_id}\\input</SandboxFolder>"
             f"<ReadOnly>true</ReadOnly></MappedFolder>",
             f"      <MappedFolder><HostFolder>{escape(str(self.runtime_dir))}</HostFolder>"
+            f"<SandboxFolder>C:\\IAAF_iaaf\\exchange\\{round_id}\\runtime</SandboxFolder>"
             f"<ReadOnly>true</ReadOnly></MappedFolder>",
             f"      <MappedFolder><HostFolder>{escape(str(self.output_dir))}</HostFolder>"
+            f"<SandboxFolder>C:\\IAAF_iaaf\\exchange\\{round_id}\\output</SandboxFolder>"
             f"<ReadOnly>false</ReadOnly></MappedFolder>",
         ]
         return (
@@ -66,6 +71,9 @@ class SandboxConfig:
             "  <PrinterRedirection>disable</PrinterRedirection>\n"
             "  <ProtectedClient>enable</ProtectedClient>\n"
             f"  <MemoryInMB>{self.memory_mb}</MemoryInMB>\n"
+            "  <LogonCommand>\n"
+            f"    <Command>{escape(str(self.runtime_dir / 'python.exe'))} -B {escape(str(self.runtime_dir / 'launcher.py'))}</Command>\n"
+            "  </LogonCommand>\n"
             "  <MappedFolders>\n" + "\n".join(mapped) + "\n  </MappedFolders>\n"
             "</Configuration>\n"
         )
