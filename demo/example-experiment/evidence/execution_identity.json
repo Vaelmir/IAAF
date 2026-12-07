@@ -1,0 +1,19 @@
+{
+  "schema": "iaaf.execution.v1",
+  "experiment_id": "demo-exp-001",
+  "evaluator_id": "sha256:demo-evaluator-v1",
+  "runtime": "3.11.9 (CPython)",
+  "cwd": "<experiment-directory>",
+  "files": {
+    "target.py": "sha256:placeholder",
+    "eval.py": "sha256:placeholder"
+  },
+  "env_allowlist": {
+    "IAAF_SEED": "42"
+  },
+  "external": {},
+  "native_libs": [],
+  "sandbox_backend": "host_subprocess",
+  "sandbox_config_hash": "sha256:demo-sandbox-config",
+  "issued_at": "2026-12-07T10:00:00.000Z"
+}

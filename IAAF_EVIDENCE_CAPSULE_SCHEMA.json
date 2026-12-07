@@ -1,0 +1,147 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://iaaf.dev/schemas/capsule/v1",
+  "title": "IAAF Evidence Capsule Schema v1",
+  "description": "Portable, content-addressed, signed, offline-verifiable package binding an experiment's claims, evidence, and assurance verdicts.",
+  "type": "object",
+  "required": [
+    "schema", "capsule_id", "experiment_id", "sealed_at", "sealed_by",
+    "charter", "grant", "claims", "evidence_references",
+    "assurance_verdicts", "signature", "key_id"
+  ],
+  "properties": {
+    "schema": {
+      "type": "string",
+      "const": "iaaf.capsule.v1",
+      "description": "Schema identifier and version"
+    },
+    "capsule_id": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{32}$",
+      "description": "UUID4 hex, lowercase, stable identity for this capsule"
+    },
+    "experiment_id": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{32}$",
+      "description": "UUID4 hex, links capsule to its experiment"
+    },
+    "sealed_at": {
+      "type": "string",
+      "format": "date-time",
+      "description": "ISO-8601 UTC timestamp when the capsule was sealed (immutable after this)"
+    },
+    "sealed_by": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Identity of the entity that sealed the capsule"
+    },
+    "charter": {
+      "type": "object",
+      "description": "Experiment Charter (iaaf.charter.v1) — authorization, scope, thresholds"
+    },
+    "grant": {
+      "type": "object",
+      "description": "Authorization Grant (iaaf.grant.v1) — agent authority bound to this experiment"
+    },
+    "claims": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "description": "Claim objects conforming to IAAF_CLAIM_SCHEMA.json"
+      }
+    },
+    "evidence_references": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "description": "Evidence Reference objects linking claims to evidence (iaaf.evidence.v1)"
+      }
+    },
+    "evidence_objects": {
+      "type": "object",
+      "description": "Map of evidence_id -> evidence object content (execution_identity, source_provenance, witness_attestation, evaluator_attestation, observation, artifact_manifest, replication_record)"
+    },
+    "assurance_verdicts": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "description": "Assurance Verdict objects per claim dimension (iaaf.assurance.v1)"
+      }
+    },
+    "replication_records": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "description": "Replication Record objects (iaaf.replication.v1) linked to this experiment"
+      }
+    },
+    "signature": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Ed25519 signature over canonical capsule bytes (excluding this field)"
+    },
+    "key_id": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Identifier of the sealing key"
+    },
+    "disclaimer": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Human-readable limitations of this capsule's conclusions"
+    }
+  },
+  "additionalProperties": false,
+  "examples": [
+    {
+      "schema": "iaaf.capsule.v1",
+      "capsule_id": "c1d2e3f4a5b6c7d8e9f0a1b2c3d4e5f6",
+      "experiment_id": "1234567890abcdef1234567890abcdef",
+      "sealed_at": "2026-12-07T09:30:00.000Z",
+      "sealed_by": "iaaf-verifier-001",
+      "charter": {
+        "schema": "iaaf.charter.v1",
+        "experiment_id": "1234567890abcdef1234567890abcdef",
+        "issued_by": "operator-001",
+        "issued_at": "2026-12-07T09:00:00.000Z",
+        "goal": "Improve target.py metric by > 0.5",
+        "target": "target.py",
+        "direction": "higher",
+        "delta_min": 0.5,
+        "epsilon0": 1e-9,
+        "rounds_cap": 50,
+        "eval_timeout_s": 60,
+        "scope_globs": ["target.*"],
+        "heldout_access": false,
+        "network_allowed": false,
+        "clipboard_allowed": false,
+        "witness_required": true,
+        "signature": "base64chartersignature",
+        "key_id": "operator-key-001"
+      },
+      "grant": {
+        "schema": "iaaf.grant.v1",
+        "grant_id": "g1h2i3j4k5l6m7n8o9p0q1r2s3t4u5v6",
+        "experiment_id": "1234567890abcdef1234567890abcdef",
+        "agent_id": "agent-001",
+        "issued_by": "operator-001",
+        "issued_at": "2026-12-07T09:00:00.000Z",
+        "expires_at": null,
+        "actions_allowed": ["edit_target", "run_evaluator", "worktree_commit"],
+        "actions_owner_required": ["heldout_access", "delivery"],
+        "revocation_list_hash": "sha256:abcdef...",
+        "signature": "base64grantsignature",
+        "key_id": "operator-key-001"
+      },
+      "claims": [],
+      "evidence_references": [],
+      "evidence_objects": {},
+      "assurance_verdicts": [],
+      "replication_records": [],
+      "signature": "base64capsulesignature",
+      "key_id": "verifier-key-001",
+      "disclaimer": "PROVISIONAL. Artifact integrity verified. Execution isolation observed by host OS witness only (not hypervisor). Confidentiality not claimed. No universal isolation guarantee."
+    }
+  ]
+}

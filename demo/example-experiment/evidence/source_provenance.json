@@ -1,0 +1,12 @@
+{
+  "schema": "iaaf.source.v1",
+  "experiment_id": "demo-exp-001",
+  "base_commit": "sha256:demo-base-commit",
+  "experiment_commit": "sha256:demo-experiment-commit",
+  "diff_hash": "sha256:demo-diff-hash",
+  "modified_files": ["target.py"],
+  "protected_files_untouched": true,
+  "target_content_hash": "sha256:placeholder",
+  "evaluator_content_hash": "sha256:demo-evaluator-v1",
+  "recorded_at": "2026-12-07T10:00:00.000Z"
+}

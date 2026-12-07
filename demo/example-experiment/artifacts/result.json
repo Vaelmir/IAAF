@@ -1,0 +1,7 @@
+{
+  "metric": 42.0,
+  "target": "target.py",
+  "evaluator": "eval.py",
+  "measured_at": "2026-12-07T10:00:00.000Z",
+  "deterministic": true
+}

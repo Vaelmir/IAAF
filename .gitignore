@@ -8,3 +8,4 @@ dist/
 build/
 .iaaf/
 *.exe
+*.iaaf

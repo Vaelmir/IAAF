@@ -1,15 +1,18 @@
 """IAAF command-line interface.
 
-Commands: run, status, inspect, verify. Exit codes documented in --help.
+Commands: run, status, inspect, verify, capsule.
 """
 
 from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
+import zipfile
 from pathlib import Path
 
+from iaaf import capsule as capsule_mod
 from iaaf.orchestrator import (
     Config, Orchestrator,
     EXIT_OK, EXIT_PREFLIGHT, EXIT_PROVIDER, EXIT_INTEGRITY, EXIT_SCOPE, EXIT_MERGE,
@@ -19,15 +22,11 @@ from iaaf.verification.manifest import build_manifest
 from iaaf.verification.integrity import ArtifactIntegrity
 from iaaf.providers.base import ProviderUnavailable
 
-EPILOG = """\
-exit codes:
+CAPSULE_EPILOG = """\
+Exit codes:
   0  success
+  1  capsule error
   2  preflight/validation error
-  3  provider unavailable (fail closed)
-  4  budget exhausted
-  5  evaluator integrity failure
-  6  scope violation
-  7  CAS merge failure
 """
 
 
@@ -139,9 +138,296 @@ def cmd_anchor(args) -> int:
     return EXIT_OK if ok else EXIT_INTEGRITY
 
 
+# ---- Capsule commands ---------------------------------------------------
+
+def cmd_capsule_create(args) -> int:
+    """Create an Evidence Capsule from an experiment directory."""
+    exp_dir = Path(args.experiment)
+    if not exp_dir.is_dir():
+        print(f"error: experiment directory not found: {exp_dir}", file=sys.stderr)
+        return 1
+
+    meta_file = exp_dir / "experiment.json"
+    if not meta_file.exists():
+        print(f"error: experiment.json not found in {exp_dir}", file=sys.stderr)
+        return 1
+
+    with open(meta_file, "r", encoding="utf-8") as f:
+        meta = json.load(f)
+
+    experiment_id = meta.get("experiment_id") or capsule_mod._new_id()
+    sealed_by = meta.get("sealed_by", "iaaf-cli")
+    disclaimer = meta.get("disclaimer",
+        "PROVISIONAL (v0.1.0-alpha). Artifact integrity verified. "
+        "No independent execution witness. Confidentiality not claimed. "
+        "No universal isolation guarantee.")
+
+    charter = meta.get("charter", {
+        "schema": "iaaf.charter.v1",
+        "experiment_id": experiment_id,
+        "issued_by": sealed_by,
+        "issued_at": capsule_mod._now_utc(),
+        "goal": meta.get("goal", "Demonstration experiment"),
+        "target": meta.get("target", "target.py"),
+        "direction": meta.get("direction", "higher"),
+        "delta_min": meta.get("delta_min", 0.5),
+        "epsilon0": meta.get("epsilon0", 1e-9),
+        "rounds_cap": meta.get("rounds_cap", 1),
+        "eval_timeout_s": meta.get("eval_timeout_s", 60),
+        "scope_globs": ["target.*"],
+        "heldout_access": False,
+        "network_allowed": False,
+        "clipboard_allowed": False,
+        "witness_required": False,
+        "signature": "",
+        "key_id": "",
+    })
+    grant = meta.get("grant", {
+        "schema": "iaaf.grant.v1",
+        "grant_id": capsule_mod._new_id(),
+        "experiment_id": experiment_id,
+        "agent_id": meta.get("agent_id", "demo-agent"),
+        "issued_by": sealed_by,
+        "issued_at": capsule_mod._now_utc(),
+        "expires_at": None,
+        "actions_allowed": ["edit_target", "run_evaluator"],
+        "actions_owner_required": [],
+        "revocation_list_hash": "",
+        "signature": "",
+        "key_id": "",
+    })
+
+    claims = []
+    for c in meta.get("claims", []):
+        claims.append(capsule_mod.Claim(
+            claim_id=c.get("claim_id", capsule_mod._new_id()),
+            experiment_id=experiment_id,
+            proposition=c["proposition"],
+            scope=c["scope"],
+            required_evidence_types=list(c.get("required_evidence_types", [])),
+            required_assurance_levels=dict(c.get("required_assurance_levels", {})),
+            verification_procedure=c["verification_procedure"],
+            falsification_conditions=list(c.get("falsification_conditions", [])),
+            known_limitations=list(c.get("known_limitations", [])),
+            created_at=c.get("created_at", capsule_mod._now_utc()),
+            created_by=c.get("created_by", sealed_by),
+        ))
+
+    evidence_references = []
+    for e in meta.get("evidence_references", []):
+        evidence_references.append(capsule_mod.EvidenceReference(
+            claim_id=e["claim_id"],
+            evidence_id=e["evidence_id"],
+            evidence_type=e["evidence_type"],
+            supports=bool(e.get("supports", True)),
+            sufficiency=e.get("sufficiency", "sufficient"),
+            recorded_at=e.get("recorded_at", capsule_mod._now_utc()),
+        ))
+
+    evidence_objects = {}
+    evidence_dir = exp_dir / "evidence"
+    if evidence_dir.is_dir():
+        for f in sorted(evidence_dir.iterdir()):
+            if f.is_file() and f.suffix == ".json":
+                with open(f, "r", encoding="utf-8") as fh:
+                    obj = json.load(fh)
+                evidence_id = capsule_mod._sha256_bytes(
+                    capsule_mod._canonical_json(obj))
+                evidence_objects[evidence_id] = obj
+
+    artifact_files = {}
+    artifacts_dir = exp_dir / "artifacts"
+    if artifacts_dir.is_dir():
+        for f in sorted(artifacts_dir.iterdir()):
+            if f.is_file():
+                artifact_files[f.name] = f.read_bytes()
+
+    manifest = meta.get("artifact_manifest", {
+        "schema": "iaaf.artifact.v1",
+        "experiment_id": experiment_id,
+        "artifacts": {},
+        "declared_outputs": [],
+        "missing_declared_outputs": [],
+        "unexpected_outputs": [],
+        "sealed_at": capsule_mod._now_utc(),
+    })
+    artifact_entries = {}
+    for name, data in artifact_files.items():
+        artifact_entries[name] = capsule_mod.ArtifactEntry(
+            name=name,
+            sha256=capsule_mod._sha256_bytes(data),
+            size_bytes=len(data),
+            role="experiment_artifact",
+        ).to_dict()
+    manifest["artifacts"] = artifact_entries
+    manifest["declared_outputs"] = list(artifact_files.keys())
+    manifest["sealed_at"] = capsule_mod._now_utc()
+
+    # Key artifact_manifest by its content hash
+    manifest_id = capsule_mod._sha256_bytes(capsule_mod._canonical_json(manifest))
+    evidence_objects[manifest_id] = manifest
+    assurance_verdicts = []
+    for v in meta.get("assurance_verdicts", []):
+        assurance_verdicts.append(capsule_mod.AssuranceVerdict(
+            claim_id=v["claim_id"],
+            dimension=v["dimension"],
+            status=v["status"],
+            evidence_references=list(v.get("evidence_references", [])),
+            verification_procedure=v["verification_procedure"],
+            limitations=list(v.get("limitations", [])),
+            trusted_keys=list(v.get("trusted_keys", [])),
+            determined_at=v.get("determined_at", capsule_mod._now_utc()),
+            determined_by=v.get("determined_by", sealed_by),
+        ))
+
+    seed_hex = args.seed or os.environ.get("IAAF_DEMO_SEED", "")
+    if not seed_hex:
+        seed_hex = capsule_mod.generate_demo_seed().hex()
+        print(f"warning: no --seed provided, using deterministic demo seed",
+              file=sys.stderr)
+    private_seed = bytes.fromhex(seed_hex)
+    public_key = capsule_mod.ed25519.publickey(private_seed)
+    key_id = args.key_id or "demo-key-001"
+
+    capsule = capsule_mod.Capsule(
+        schema=capsule_mod.SCHEMA_VERSION,
+        capsule_id=capsule_mod._new_id(),
+        experiment_id=experiment_id,
+        sealed_at=capsule_mod._now_utc(),
+        sealed_by=sealed_by,
+        charter=charter,
+        grant=grant,
+        claims=claims,
+        evidence_references=evidence_references,
+        evidence_objects=evidence_objects,
+        assurance_verdicts=assurance_verdicts,
+        replication_records=[],
+        signature="",
+        key_id=key_id,
+        disclaimer=disclaimer,
+    )
+
+    capsule_bytes = capsule_mod._canonical_json(capsule.to_dict())
+    # Sign over the capsule WITHOUT the signature field (self-referential)
+    signing_dict = {k: v for k, v in capsule.to_dict().items() if k != "signature"}
+    signature = capsule_mod._sign(public_key, private_seed,
+                                  capsule_mod._canonical_json(signing_dict))
+    capsule.signature = signature
+
+    signature_files = {key_id: signature}
+
+    archive_data = capsule_mod.create_capsule_archive(
+        capsule, evidence_files={}, artifact_files=artifact_files,
+        signature_files=signature_files)
+
+    out_path = Path(args.output)
+    if out_path.suffix != capsule_mod.CAPSULE_EXTENSION:
+        out_path = out_path.with_suffix(capsule_mod.CAPSULE_EXTENSION)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    out_path.write_bytes(archive_data)
+
+    print(f"Created capsule: {out_path}")
+    print(f"  Capsule ID:  {capsule.capsule_id}")
+    print(f"  Experiment:  {experiment_id}")
+    print(f"  Signer key:  {key_id}")
+    print(f"  Artifacts:   {len(artifact_files)}")
+    print(f"  Evidence:    {len(evidence_objects)}")
+    return EXIT_OK
+
+
+def cmd_capsule_verify(args) -> int:
+    """Verify an Evidence Capsule offline against a trust policy."""
+    capsule_path = Path(args.capsule)
+    if not capsule_path.exists():
+        print(f"error: capsule not found: {capsule_path}", file=sys.stderr)
+        return 1
+
+    policy_path = Path(args.trust_policy)
+    if not policy_path.exists():
+        print(f"error: trust policy not found: {policy_path}", file=sys.stderr)
+        return 1
+
+    try:
+        trust_policy = capsule_mod.load_trust_policy(policy_path)
+    except (json.JSONDecodeError, KeyError, ValueError) as e:
+        print(f"error: invalid trust policy: {e}", file=sys.stderr)
+        return 1
+
+    try:
+        archive_data = capsule_path.read_bytes()
+        capsule, evidence_files, artifact_files, sig_by_key = \
+            capsule_mod.extract_capsule_archive(archive_data)
+    except (zipfile.BadZipFile, ValueError, KeyError, json.JSONDecodeError) as e:
+        print(f"error: invalid capsule archive: {e}", file=sys.stderr)
+        return 1
+
+    report = capsule_mod.verify_capsule_integrity(
+        capsule, evidence_files, artifact_files, trust_policy)
+
+    if args.format == "json":
+        print(json.dumps(report, indent=2, sort_keys=True))
+    else:
+        print(capsule_mod.format_assurance_report(report))
+
+    if report["overall_status"] == "VERIFIED":
+        return EXIT_OK
+    if report["overall_status"] in ("INFERRED", "UNKNOWN"):
+        return 0
+    return 1
+
+
+def cmd_capsule_inspect(args) -> int:
+    """Inspect capsule contents without verification."""
+    import zipfile
+    capsule_path = Path(args.capsule)
+    if not capsule_path.exists():
+        print(f"error: capsule not found: {capsule_path}", file=sys.stderr)
+        return 1
+
+    try:
+        archive_data = capsule_path.read_bytes()
+        capsule, evidence_files, artifact_files, sig_by_key = \
+            capsule_mod.extract_capsule_archive(archive_data)
+    except (ValueError, KeyError, json.JSONDecodeError) as e:
+        print(f"error: invalid capsule archive: {e}", file=sys.stderr)
+        return 1
+
+    print(f"Capsule ID:   {capsule.capsule_id}")
+    print(f"Experiment:   {capsule.experiment_id}")
+    print(f"Schema:       {capsule.schema}")
+    print(f"Sealed at:    {capsule.sealed_at}")
+    print(f"Sealed by:    {capsule.sealed_by}")
+    print(f"Signer key:   {capsule.key_id}")
+    print(f"Claims:       {len(capsule.claims)}")
+    print(f"Evidence:     {len(capsule.evidence_objects)}")
+    print(f"Artifacts:    {len(artifact_files)}")
+    print(f"Signatures:   {len(sig_by_key)}")
+    print()
+    print("Claims:")
+    for c in capsule.claims:
+        print(f"  - {c.claim_id}: {c.proposition}")
+    print()
+    print("Evidence objects:")
+    for eid in sorted(capsule.evidence_objects):
+        print(f"  - {eid[:16]}...")
+    print()
+    print("Artifacts:")
+    for name in sorted(artifact_files):
+        print(f"  - {name} ({len(artifact_files[name])} bytes)")
+    print()
+    print("Assurance verdicts:")
+    for v in capsule.assurance_verdicts:
+        print(f"  - {v.dimension}: {v.status}")
+    return EXIT_OK
+
+
+# ---- Argument parser ----------------------------------------------------
+
 def build_parser() -> argparse.ArgumentParser:
-    p = argparse.ArgumentParser(prog="iaaf", description="IAAF autonomous experimentation (D2-A provisional).",
-                                epilog=EPILOG, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p = argparse.ArgumentParser(prog="iaaf",
+        description="IAAF: Proof-Carrying Autonomous Experimentation",
+        epilog=CAPSULE_EPILOG,
+        formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = p.add_subparsers(dest="cmd", required=True)
 
     def common(sp):
@@ -192,6 +478,32 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--eval", default="eval.py")
     sp.add_argument("--target", default="target.py")
     sp.set_defaults(func=cmd_verify)
+
+    # ---- Capsule subcommands ----
+    cap = sub.add_parser("capsule", help="Evidence Capsule operations")
+    cap_sub = cap.add_subparsers(dest="capsule_cmd", required=True)
+
+    cap_create = cap_sub.add_parser("create", help="create an Evidence Capsule")
+    cap_create.add_argument("experiment", help="experiment directory (must contain experiment.json)")
+    cap_create.add_argument("--output", "-o", default="experiment.iaaf",
+                            help="output capsule path (default: experiment.iaaf)")
+    cap_create.add_argument("--seed", help="hex Ed25519 seed for signing (demo only)")
+    cap_create.add_argument("--key-id", default="demo-key-001",
+                            help="signer key identifier (default: demo-key-001)")
+    cap_create.set_defaults(func=cmd_capsule_create)
+
+    cap_verify = cap_sub.add_parser("verify", help="verify a capsule offline")
+    cap_verify.add_argument("capsule", help="path to .iaaf capsule file")
+    cap_verify.add_argument("--trust-policy", "-p", required=True,
+                            help="path to trust policy JSON file")
+    cap_verify.add_argument("--format", "-f", choices=["text", "json"], default="text",
+                            help="output format (default: text)")
+    cap_verify.set_defaults(func=cmd_capsule_verify)
+
+    cap_inspect = cap_sub.add_parser("inspect", help="inspect capsule contents")
+    cap_inspect.add_argument("capsule", help="path to .iaaf capsule file")
+    cap_inspect.set_defaults(func=cmd_capsule_inspect)
+
     return p
 
 

@@ -1,0 +1,20 @@
+{
+  "schema": "iaaf.evaluator.v1",
+  "experiment_id": "demo-exp-001",
+  "evaluator_id": "sha256:demo-evaluator-v1",
+  "metric_name": "metric",
+  "metric_value": 42.0,
+  "metric_domain": [0.0, 1000.0],
+  "domain_valid": true,
+  "finite": true,
+  "non_saturated": true,
+  "seeds": [42],
+  "seed_results": [42.0],
+  "gain_directional": 42.0,
+  "statistical_floor": 0.5,
+  "accepted": true,
+  "nonce": "demo-nonce-001",
+  "timestamp_utc": "2026-12-07T10:00:00.000Z",
+  "signature": "demo-signature-placeholder",
+  "key_id": "demo-key-001"
+}

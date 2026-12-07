@@ -1,0 +1,795 @@
+"""Evidence Capsule: portable, content-addressed, signed, offline-verifiable package.
+
+Capsule archive (.iaaf) is a deterministic zip containing:
+
+  capsule.json          Main manifest (schema, experiment_id, claims, evidence, verdicts)
+  evidence/             Evidence objects (execution_identity, source_provenance, ...)
+  artifacts/            Experiment artifacts
+  signatures/           Ed25519 signature envelopes, one per signer key_id
+
+Trust policy (separate JSON file) maps key_id -> {public_key, roles, trusted}.
+
+Verification is fail-closed: missing signatures, untrusted keys, tampered
+artifacts, or invalid hashes all result in verification failure.
+"""
+
+from __future__ import annotations
+
+import base64
+import hashlib
+import io
+import json
+import os
+import uuid
+import zipfile
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+from iaaf.anchor import ed25519
+
+SCHEMA_VERSION = "iaaf.capsule.v1"
+TRUST_POLICY_SCHEMA = "iaaf.trust_policy.v1"
+CAPSULE_EXTENSION = ".iaaf"
+
+ASSURANCE_STATUSES = ("VERIFIED", "INFERRED", "UNKNOWN", "BLOCKED", "CONTRADICTED")
+
+DIMENSIONS = (
+    "authorization_validity",
+    "source_provenance",
+    "execution_identity",
+    "execution_isolation",
+    "confidentiality",
+    "artifact_integrity",
+    "evaluator_independence",
+    "measurement_validity",
+    "statistical_confidence",
+    "reproducibility",
+    "witness_trustworthiness",
+)
+
+
+def _now_utc() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def _canonical_json(obj: Any) -> bytes:
+    """Canonical JSON: sorted keys, compact separators, UTF-8."""
+    return json.dumps(obj, sort_keys=True, separators=(",", ":"),
+                      ensure_ascii=False).encode("utf-8")
+
+
+def _sha256_bytes(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def _sha256_file(path: Path) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(65536), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def _new_id() -> str:
+    return uuid.uuid4().hex
+
+
+def _public_key_b64(public_key_bytes: bytes) -> str:
+    return base64.b64encode(public_key_bytes).decode("ascii")
+
+
+def _public_key_from_b64(b64: str) -> bytes:
+    return base64.b64decode(b64)
+
+
+def _sign(public_key_bytes: bytes, private_seed: bytes, msg: bytes) -> str:
+    """Return hex signature. Caller holds the private seed."""
+    sig = ed25519.sign(private_seed, msg)
+    return sig.hex()
+
+
+def _verify(public_key_bytes: bytes, sig_hex: str, msg: bytes) -> bool:
+    try:
+        sig = bytes.fromhex(sig_hex)
+    except (ValueError, TypeError):
+        return False
+    return ed25519.verify(public_key_bytes, sig, msg)
+
+
+@dataclass
+class TrustKey:
+    key_id: str
+    public_key: bytes
+    roles: list[str]
+    trusted: bool
+
+    def to_dict(self) -> dict:
+        return {
+            "key_id": self.key_id,
+            "public_key_b64": _public_key_b64(self.public_key),
+            "roles": self.roles,
+            "trusted": self.trusted,
+        }
+
+    @classmethod
+    def from_dict(cls, d: dict) -> "TrustKey":
+        # Accept either "public_key_b64" (trust policy format) or "public_key"
+        pk_b64 = d.get("public_key_b64") or d.get("public_key")
+        if pk_b64 is None:
+            raise ValueError("trust key missing public_key/public_key_b64")
+        # key_id may come from the dict key, so fall back if missing in value
+        key_id = d.get("key_id", "")
+        return cls(
+            key_id=key_id,
+            public_key=_public_key_from_b64(pk_b64),
+            roles=list(d.get("roles", [])),
+            trusted=bool(d.get("trusted", False)),
+        )
+
+
+@dataclass
+class TrustPolicy:
+    schema: str
+    keys: dict[str, TrustKey] = field(default_factory=dict)
+
+    def to_dict(self) -> dict:
+        return {
+            "schema": self.schema,
+            "keys": {kid: k.to_dict() for kid, k in self.keys.items()},
+        }
+
+    @classmethod
+    def from_dict(cls, d: dict) -> "TrustPolicy":
+        return cls(
+            schema=d.get("schema", TRUST_POLICY_SCHEMA),
+            keys={kid: TrustKey.from_dict(kd)
+                  for kid, kd in d.get("keys", {}).items()},
+        )
+
+    def public_key_for(self, key_id: str) -> bytes | None:
+        k = self.keys.get(key_id)
+        if k is None or not k.trusted:
+            return None
+        return k.public_key
+
+    def roles_for(self, key_id: str) -> list[str]:
+        k = self.keys.get(key_id)
+        if k is None:
+            return []
+        return list(k.roles)
+
+    def is_trusted(self, key_id: str) -> bool:
+        k = self.keys.get(key_id)
+        return k is not None and k.trusted
+
+
+def generate_demo_seed() -> bytes:
+    """Generate a deterministic demo seed (NOT for production use)."""
+    return hashlib.sha256(b"iaaf-demo-seed-v0.1.0-alpha").digest()
+
+
+def load_trust_policy(path: str | Path) -> TrustPolicy:
+    p = Path(path)
+    if not p.exists():
+        raise FileNotFoundError(f"trust policy not found: {p}")
+    with open(p, "r", encoding="utf-8") as f:
+        d = json.load(f)
+    return TrustPolicy.from_dict(d)
+
+
+def write_trust_policy(path: str | Path, policy: TrustPolicy) -> None:
+    p = Path(path)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    with open(p, "w", encoding="utf-8") as f:
+        f.write(json.dumps(policy.to_dict(), indent=2, sort_keys=True))
+        f.write("\n")
+
+
+def build_trust_policy(entries: list[dict]) -> TrustPolicy:
+    """Build a trust policy from a list of {key_id, public_key_b64, roles, trusted}."""
+    keys = {}
+    for e in entries:
+        k = TrustKey(
+            key_id=e["key_id"],
+            public_key=_public_key_from_b64(e["public_key_b64"]),
+            roles=list(e.get("roles", [])),
+            trusted=bool(e.get("trusted", False)),
+        )
+        keys[k.key_id] = k
+    return TrustPolicy(schema=TRUST_POLICY_SCHEMA, keys=keys)
+
+
+@dataclass
+class Claim:
+    claim_id: str
+    experiment_id: str
+    proposition: str
+    scope: str
+    required_evidence_types: list[str]
+    required_assurance_levels: dict[str, str]
+    verification_procedure: str
+    falsification_conditions: list[str]
+    known_limitations: list[str]
+    created_at: str
+    created_by: str
+
+    def to_dict(self) -> dict:
+        return {
+            "schema": "iaaf.claim.v1",
+            "claim_id": self.claim_id,
+            "experiment_id": self.experiment_id,
+            "proposition": self.proposition,
+            "scope": self.scope,
+            "required_evidence_types": self.required_evidence_types,
+            "required_assurance_levels": self.required_assurance_levels,
+            "verification_procedure": self.verification_procedure,
+            "falsification_conditions": self.falsification_conditions,
+            "known_limitations": self.known_limitations,
+            "created_at": self.created_at,
+            "created_by": self.created_by,
+        }
+
+    @classmethod
+    def from_dict(cls, d: dict) -> "Claim":
+        return cls(
+            claim_id=d["claim_id"],
+            experiment_id=d["experiment_id"],
+            proposition=d["proposition"],
+            scope=d["scope"],
+            required_evidence_types=list(d["required_evidence_types"]),
+            required_assurance_levels=dict(d["required_assurance_levels"]),
+            verification_procedure=d["verification_procedure"],
+            falsification_conditions=list(d["falsification_conditions"]),
+            known_limitations=list(d["known_limitations"]),
+            created_at=d["created_at"],
+            created_by=d["created_by"],
+        )
+
+
+@dataclass
+class AssuranceVerdict:
+    claim_id: str
+    dimension: str
+    status: str
+    evidence_references: list[str]
+    verification_procedure: str
+    limitations: list[str]
+    trusted_keys: list[str]
+    determined_at: str
+    determined_by: str
+
+    def to_dict(self) -> dict:
+        return {
+            "schema": "iaaf.assurance.v1",
+            "claim_id": self.claim_id,
+            "dimension": self.dimension,
+            "status": self.status,
+            "evidence_references": self.evidence_references,
+            "verification_procedure": self.verification_procedure,
+            "limitations": self.limitations,
+            "trusted_keys": self.trusted_keys,
+            "determined_at": self.determined_at,
+            "determined_by": self.determined_by,
+        }
+
+
+@dataclass
+class EvidenceReference:
+    claim_id: str
+    evidence_id: str
+    evidence_type: str
+    supports: bool
+    sufficiency: str
+    recorded_at: str
+
+    def to_dict(self) -> dict:
+        return {
+            "schema": "iaaf.evidence.v1",
+            "claim_id": self.claim_id,
+            "evidence_id": self.evidence_id,
+            "evidence_type": self.evidence_type,
+            "supports": self.supports,
+            "sufficiency": self.sufficiency,
+            "recorded_at": self.recorded_at,
+        }
+
+    @classmethod
+    def from_dict(cls, d: dict) -> "EvidenceReference":
+        return cls(
+            claim_id=d["claim_id"],
+            evidence_id=d["evidence_id"],
+            evidence_type=d["evidence_type"],
+            supports=bool(d.get("supports", True)),
+            sufficiency=d.get("sufficiency", "sufficient"),
+            recorded_at=d.get("recorded_at", ""),
+        )
+
+
+@dataclass
+class ArtifactEntry:
+    name: str
+    sha256: str
+    size_bytes: int
+    role: str  # experiment_artifact | diagnostic_sidecar | protocol_control | completion_record
+
+    def to_dict(self) -> dict:
+        return {
+            "sha256": self.sha256,
+            "size_bytes": self.size_bytes,
+            "mime_type": None,
+            "role": self.role,
+        }
+
+
+@dataclass
+class ArtifactManifest:
+    experiment_id: str
+    artifacts: dict[str, ArtifactEntry]
+    declared_outputs: list[str]
+    missing_declared_outputs: list[str]
+    unexpected_outputs: list[str]
+    sealed_at: str
+
+    def to_dict(self) -> dict:
+        return {
+            "schema": "iaaf.artifact.v1",
+            "experiment_id": self.experiment_id,
+            "artifacts": {k: v.to_dict() for k, v in self.artifacts.items()},
+            "declared_outputs": self.declared_outputs,
+            "missing_declared_outputs": self.missing_declared_outputs,
+            "unexpected_outputs": self.unexpected_outputs,
+            "sealed_at": self.sealed_at,
+        }
+
+
+@dataclass
+class Capsule:
+    schema: str
+    capsule_id: str
+    experiment_id: str
+    sealed_at: str
+    sealed_by: str
+    charter: dict
+    grant: dict
+    claims: list[Claim]
+    evidence_references: list[EvidenceReference]
+    evidence_objects: dict[str, dict]
+    assurance_verdicts: list[AssuranceVerdict]
+    replication_records: list[dict]
+    signature: str
+    key_id: str
+    disclaimer: str
+
+    def to_dict(self) -> dict:
+        return {
+            "schema": self.schema,
+            "capsule_id": self.capsule_id,
+            "experiment_id": self.experiment_id,
+            "sealed_at": self.sealed_at,
+            "sealed_by": self.sealed_by,
+            "charter": self.charter,
+            "grant": self.grant,
+            "claims": [c.to_dict() for c in self.claims],
+            "evidence_references": [e.to_dict() for e in self.evidence_references],
+            "evidence_objects": self.evidence_objects,
+            "assurance_verdicts": [v.to_dict() for v in self.assurance_verdicts],
+            "replication_records": self.replication_records,
+            "signature": self.signature,
+            "key_id": self.key_id,
+            "disclaimer": self.disclaimer,
+        }
+
+    @classmethod
+    def from_dict(cls, d: dict) -> "Capsule":
+        return cls(
+            schema=d["schema"],
+            capsule_id=d["capsule_id"],
+            experiment_id=d["experiment_id"],
+            sealed_at=d["sealed_at"],
+            sealed_by=d["sealed_by"],
+            charter=d["charter"],
+            grant=d["grant"],
+            claims=[Claim.from_dict(c) for c in d.get("claims", [])],
+            evidence_references=[EvidenceReference.from_dict(e)
+                                 for e in d.get("evidence_references", [])],
+            evidence_objects=d.get("evidence_objects", {}),
+            assurance_verdicts=[AssuranceVerdict(
+                claim_id=v["claim_id"], dimension=v["dimension"],
+                status=v["status"], evidence_references=list(v["evidence_references"]),
+                verification_procedure=v["verification_procedure"],
+                limitations=list(v["limitations"]),
+                trusted_keys=list(v["trusted_keys"]),
+                determined_at=v["determined_at"],
+                determined_by=v["determined_by"],
+            ) for v in d.get("assurance_verdicts", [])],
+            replication_records=d.get("replication_records", []),
+            signature=d["signature"],
+            key_id=d["key_id"],
+            disclaimer=d.get("disclaimer", ""),
+        )
+
+
+def _archive_name_for(path: Path) -> str:
+    """Return the archive-internal path with forward slashes."""
+    return str(path).replace("\\", "/")
+
+
+def _is_safe_archive_name(name: str) -> bool:
+    """Reject path traversal, absolute paths, symlinks, etc."""
+    if not name or name.startswith("/") or name.startswith("\\"):
+        return False
+    if ".." in name.split("/") or ".." in name.split("\\"):
+        return False
+    if name.startswith("~"):
+        return False
+    return True
+
+
+def _deterministic_zipinfo(name: str, data: bytes) -> zipfile.ZipInfo:
+    """Create a ZipInfo with deterministic metadata (fixed date, no extra fields)."""
+    zi = zipfile.ZipInfo(filename=name, date_time=(1980, 1, 1, 0, 0, 0))
+    zi.compress_type = zipfile.ZIP_DEFLATED
+    zi.external_attr = 0o644 << 16
+    zi.create_system = 0
+    return zi
+
+
+def create_capsule_archive(capsule: Capsule, evidence_files: dict[str, bytes],
+                           artifact_files: dict[str, bytes],
+                           signature_files: dict[str, bytes]) -> bytes:
+    """Build a deterministic zip archive for the capsule.
+
+    Args:
+        capsule: The Capsule object (will be signed/serialized).
+        evidence_files: map of archive-relative path -> bytes for evidence/.
+        artifact_files: map of archive-relative path -> bytes for artifacts/.
+        signature_files: map of key_id -> signature hex for signatures/.
+
+    Returns:
+        The complete zip archive as bytes.
+    """
+    entries: list[tuple[str, bytes]] = []
+
+    # capsule.json (sorted for determinism)
+    capsule_bytes = _canonical_json(capsule.to_dict())
+    entries.append(("capsule.json", capsule_bytes))
+
+    # evidence/
+    for name in sorted(evidence_files):
+        safe = _archive_name_for(Path("evidence") / name)
+        if not _is_safe_archive_name(safe):
+            raise ValueError(f"unsafe archive name: {safe}")
+        entries.append((safe, evidence_files[name]))
+
+    # artifacts/
+    for name in sorted(artifact_files):
+        safe = _archive_name_for(Path("artifacts") / name)
+        if not _is_safe_archive_name(safe):
+            raise ValueError(f"unsafe archive name: {safe}")
+        entries.append((safe, artifact_files[name]))
+
+    # signatures/
+    for key_id in sorted(signature_files):
+        safe = _archive_name_for(Path("signatures") / f"{key_id}.sig")
+        if not _is_safe_archive_name(safe):
+            raise ValueError(f"unsafe archive name: {safe}")
+        entries.append((safe, signature_files[key_id].encode("ascii")))
+
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as zf:
+        for name, data in entries:
+            zi = _deterministic_zipinfo(name, data)
+            zf.writestr(zi, data)
+    return buffer.getvalue()
+
+
+def extract_capsule_archive(data: bytes) -> tuple[Capsule, dict[str, bytes], dict[str, bytes], dict[str, str]]:
+    """Extract a capsule archive into its components.
+
+    Returns:
+        (capsule, evidence_files, artifact_files, signature_hex_by_key_id)
+    """
+    import io
+    bio = io.BytesIO(data)
+    with zipfile.ZipFile(bio, "r") as zf:
+        names = zf.namelist()
+
+        # Validate all names
+        for n in names:
+            if not _is_safe_archive_name(n):
+                raise ValueError(f"unsafe archive member: {n}")
+            # Reject symlinks and special attributes
+            zi = zf.getinfo(n)
+            if zi.create_system == 3 and zi.external_attr & 0o170000 == 0o120000:
+                raise ValueError(f"symlink rejected: {n}")
+
+        # Reject duplicate member names
+        if len(names) != len(set(names)):
+            dupes = [n for n in names if names.count(n) > 1]
+            raise ValueError(f"duplicate archive members: {sorted(set(dupes))}")
+
+        MAX_MEMBER_BYTES = 50 * 1024 * 1024  # 50 MB per member
+        for n in names:
+            zi = zf.getinfo(n)
+            if zi.file_size > MAX_MEMBER_BYTES:
+                raise ValueError(f"oversized archive member: {n} ({zi.file_size} bytes)")
+
+        # Read capsule.json
+        if "capsule.json" not in names:
+            raise ValueError("missing capsule.json")
+        capsule_dict = json.loads(zf.read("capsule.json").decode("utf-8"))
+        capsule = Capsule.from_dict(capsule_dict)
+
+        # Read evidence/
+        evidence_files = {}
+        for n in names:
+            if n.startswith("evidence/") and not n.endswith("/"):
+                evidence_files[n[len("evidence/"):]] = zf.read(n)
+
+        # Read artifacts/
+        artifact_files = {}
+        for n in names:
+            if n.startswith("artifacts/") and not n.endswith("/"):
+                artifact_files[n[len("artifacts/"):]] = zf.read(n)
+
+        # Read signatures/
+        signature_hex_by_key_id = {}
+        for n in names:
+            if n.startswith("signatures/") and n.endswith(".sig") and not n.endswith("/"):
+                key_id = n[len("signatures/"):-len(".sig")]
+                sig_hex = zf.read(n).decode("ascii").strip()
+                signature_hex_by_key_id[key_id] = sig_hex
+
+    return capsule, evidence_files, artifact_files, signature_hex_by_key_id
+
+
+def verify_capsule_integrity(capsule: Capsule, evidence_files: dict[str, bytes],
+                             artifact_files: dict[str, bytes],
+                             trust_policy: TrustPolicy) -> dict[str, Any]:
+    """Verify capsule integrity against evidence files and trust policy.
+
+    Returns a verification report dict with per-dimension statuses.
+    """
+    report: dict[str, Any] = {
+        "capsule_id": capsule.capsule_id,
+        "experiment_id": capsule.experiment_id,
+        "schema": capsule.schema,
+        "signature_valid": False,
+        "signer_trusted": False,
+        "signer_key_id": capsule.key_id,
+        "signer_roles": [],
+        "artifacts_valid": False,
+        "evidence_valid": False,
+        "dimensions": {},
+        "overall_status": "UNKNOWN",
+        "errors": [],
+        "disclaimer": capsule.disclaimer,
+    }
+
+    # 1. Verify signature
+    public_key = trust_policy.public_key_for(capsule.key_id)
+    if public_key is None:
+        report["errors"].append(
+            f"signer key {capsule.key_id} not found or not trusted in policy")
+        report["signer_trusted"] = False
+    else:
+        report["signer_trusted"] = True
+        report["signer_roles"] = trust_policy.roles_for(capsule.key_id)
+        # Verify over capsule dict WITHOUT the signature field
+        signing_dict = {k: v for k, v in capsule.to_dict().items() if k != "signature"}
+        if _verify(public_key, capsule.signature,
+                   _canonical_json(signing_dict)):
+            report["signature_valid"] = True
+        else:
+            report["errors"].append("capsule signature verification failed")
+
+    # 2. Verify artifacts against manifest
+    # Find the artifact manifest evidence object (keyed by content hash)
+    manifest = None
+    for ev_id, ev_obj in capsule.evidence_objects.items():
+        if ev_obj.get("schema") == "iaaf.artifact.v1":
+            manifest = ev_obj
+            break
+    if manifest:
+        expected_artifacts = manifest.get("artifacts", {})
+        all_valid = True
+        for name, entry in expected_artifacts.items():
+            if name not in artifact_files:
+                report["errors"].append(f"missing artifact: {name}")
+                all_valid = False
+                continue
+            actual_hash = _sha256_bytes(artifact_files[name])
+            if actual_hash != entry.get("sha256"):
+                report["errors"].append(
+                    f"hash mismatch for artifact {name}: expected {entry.get('sha256')}, got {actual_hash}")
+                all_valid = False
+            # Check size
+            actual_size = len(artifact_files[name])
+            if actual_size != entry.get("size_bytes"):
+                report["errors"].append(
+                    f"size mismatch for artifact {name}: expected {entry.get('size_bytes')}, got {actual_size}")
+                all_valid = False
+        report["artifacts_valid"] = all_valid
+    else:
+        report["artifacts_valid"] = True  # no manifest to check against
+        report["errors"].append("no artifact manifest found in capsule")
+
+    # 3. Verify evidence objects (content hashes match evidence_ids)
+    all_evidence_valid = True
+    for evidence_id, evidence_obj in capsule.evidence_objects.items():
+        evidence_bytes = _canonical_json(evidence_obj)
+        actual_id = _sha256_bytes(evidence_bytes)
+        if actual_id != evidence_id:
+            report["errors"].append(
+                f"evidence hash mismatch: expected {evidence_id}, got {actual_id}")
+            all_evidence_valid = False
+    report["evidence_valid"] = all_evidence_valid
+
+    # 4. Compute per-dimension assurance statuses
+    dimensions = {}
+    for dim in DIMENSIONS:
+        dim_status = _compute_dimension_status(
+            dim, capsule, report, trust_policy)
+        dimensions[dim] = dim_status
+    report["dimensions"] = dimensions
+
+    # 5. Overall status: never stronger than weakest required dimension
+    # For v0.1: overall is VERIFIED only if signature, artifacts, evidence,
+    # and all critical dimensions are VERIFIED. If any critical dimension is
+    # UNKNOWN, overall is UNKNOWN (we verified what we could, but cannot
+    # claim the experiment itself is verified). BLOCKED is reserved for
+    # active verification failure (bad signature, untrusted signer).
+    critical = ("artifact_integrity", "execution_identity",
+                "evaluator_independence", "measurement_validity")
+    overall = "VERIFIED"
+    for dim in critical:
+        st = dimensions.get(dim, {}).get("status", "UNKNOWN")
+        if st == "CONTRADICTED":
+            overall = "CONTRADICTED"
+            break
+        if st == "UNKNOWN":
+            overall = "UNKNOWN"
+            break
+        if st == "INFERRED":
+            overall = "INFERRED"
+            break
+    # Active verification failures override everything
+    if not report["signature_valid"] or not report["signer_trusted"]:
+        overall = "BLOCKED"
+    if not report["artifacts_valid"] or not report["evidence_valid"]:
+        if overall == "VERIFIED":
+            overall = "CONTRADICTED"
+        elif overall in ("INFERRED", "UNKNOWN"):
+            overall = "BLOCKED"
+    report["overall_status"] = overall
+
+    return report
+
+
+def _compute_dimension_status(dim: str, capsule: Capsule,
+                              report: dict[str, Any],
+                              trust_policy: TrustPolicy) -> dict[str, Any]:
+    """Compute assurance status for a single dimension."""
+    result = {"status": "UNKNOWN", "evidence": [], "limitations": []}
+
+    # Find matching assurance verdicts
+    matching = [v for v in capsule.assurance_verdicts if v.dimension == dim]
+    if matching:
+        # Use the strongest verdict (VERIFIED > INFERRED > UNKNOWN > BLOCKED > CONTRADICTED)
+        strength = {"VERIFIED": 5, "INFERRED": 4, "UNKNOWN": 3,
+                    "BLOCKED": 2, "CONTRADICTED": 1}
+        best = max(matching, key=lambda v: strength.get(v.status, 0))
+        result["status"] = best.status
+        result["evidence"] = best.evidence_references
+        result["limitations"] = best.limitations
+        return result
+
+    # Fallback: derive from report fields
+    # Find artifact manifest by schema
+    artifact_manifest = None
+    for ev_obj in capsule.evidence_objects.values():
+        if ev_obj.get("schema") == "iaaf.artifact.v1":
+            artifact_manifest = ev_obj
+            break
+
+    if dim == "artifact_integrity":
+        if report["artifacts_valid"]:
+            result["status"] = "VERIFIED"
+        else:
+            result["status"] = "CONTRADICTED"
+        result["limitations"].append("Verifies artifact hashes only, not execution correctness")
+    elif dim == "execution_identity":
+        # Self-reported execution identity cannot be VERIFIED without
+        # an independent witness. Evidence object presence only confirms
+        # the capsule contains a claim about identity, not that it is true.
+        result["status"] = "UNKNOWN"
+        result["limitations"].append(
+            "No independent execution witness in v0.1; identity claim not independently observed")
+    elif dim == "evaluator_independence":
+        # A self-signed evaluator attestation does not prove independence.
+        result["status"] = "UNKNOWN"
+        result["limitations"].append(
+            "No independent evaluator witness in v0.1; evaluator integrity not independently established")
+    elif dim == "signature_validity":
+        if report["signature_valid"] and report["signer_trusted"]:
+            result["status"] = "VERIFIED"
+        else:
+            result["status"] = "BLOCKED"
+    elif dim == "execution_isolation":
+        # No independent witness in v0.1
+        result["status"] = "UNKNOWN"
+        result["limitations"].append(
+            "No independent execution witness in v0.1; isolation not independently observed")
+    elif dim == "confidentiality":
+        result["status"] = "UNKNOWN"
+        result["limitations"].append("Confidentiality not claimed in v0.1")
+    elif dim == "measurement_validity":
+        # Self-reported metric values cannot be VERIFIED without
+        # an independent evaluator witness.
+        result["status"] = "UNKNOWN"
+        result["limitations"].append(
+            "No independent evaluator witness in v0.1; measurement not independently observed")
+    elif dim == "reproducibility":
+        if capsule.replication_records:
+            result["status"] = "VERIFIED"
+        else:
+            result["status"] = "UNKNOWN"
+        result["limitations"].append("No cross-backend replication in v0.1")
+    elif dim == "witness_trustworthiness":
+        result["status"] = "UNKNOWN"
+        result["limitations"].append("No independent witness in v0.1")
+    elif dim == "authorization_validity":
+        # Self-issued grant cannot prove authorization validity independently.
+        result["status"] = "UNKNOWN"
+        result["limitations"].append(
+            "No independent authorization witness in v0.1; grant self-reported")
+    elif dim == "source_provenance":
+        # Self-reported source provenance cannot be VERIFIED independently.
+        result["status"] = "UNKNOWN"
+        result["limitations"].append(
+            "No independent source witness in v0.1; provenance self-reported")
+    elif dim == "statistical_confidence":
+        # Self-reported statistics cannot be VERIFIED independently.
+        result["status"] = "UNKNOWN"
+        result["limitations"].append(
+            "No independent statistics witness in v0.1; confidence not independently established")
+
+    return result
+
+
+def format_assurance_report(report: dict[str, Any]) -> str:
+    """Human-readable assurance report."""
+    lines = [
+        f"IAAF Evidence Capsule Assurance Report",
+        f"=" * 50,
+        f"Capsule ID:  {report['capsule_id']}",
+        f"Experiment:  {report['experiment_id']}",
+        f"Schema:      {report['schema']}",
+        f"",
+        f"Signature:   {'VALID' if report['signature_valid'] else 'INVALID'}",
+        f"Signer:      {report['signer_key_id']} (trusted: {report['signer_trusted']})",
+        f"Roles:       {', '.join(report['signer_roles']) or '(none)'}",
+        f"Artifacts:   {'VALID' if report['artifacts_valid'] else 'INVALID'}",
+        f"Evidence:    {'VALID' if report['evidence_valid'] else 'INVALID'}",
+        f"",
+        f"Overall Status: {report['overall_status']}",
+        f"",
+        f"Per-Dimension Assurance:",
+        f"-" * 40,
+    ]
+    for dim in DIMENSIONS:
+        d = report["dimensions"].get(dim, {"status": "UNKNOWN", "limitations": []})
+        status = d["status"]
+        lim = d["limitations"]
+        lim_str = f"  ({'; '.join(lim)})" if lim else ""
+        lines.append(f"  {dim:35s} {status}{lim_str}")
+    lines.append("")
+    lines.append(f"Disclaimer: {report['disclaimer']}")
+    if report["errors"]:
+        lines.append("")
+        lines.append("Errors:")
+        for e in report["errors"]:
+            lines.append(f"  - {e}")
+    return "\n".join(lines)

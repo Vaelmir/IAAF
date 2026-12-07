@@ -1,0 +1,15 @@
+{
+  "schema": "iaaf.trust_policy.v1",
+  "description": "DEMONSTRATION TRUST POLICY (v0.1.0-alpha). The demo-key-001 public key below is derived from a deterministic, publicly known seed. It is NOT a production trust root. Anyone can generate signatures with it. Use only for demonstration and testing of the capsule verification workflow.",
+  "keys": {
+    "demo-key-001": {
+      "key_id": "demo-key-001",
+      "public_key_b64": "zQbu1vN3GImLhFRSXKTTx4BuTrGzf9mM+gkdXn4B2/k=",
+      "roles": ["capsule-signer", "evaluator"],
+      "trusted": true,
+      "demo_only": true,
+      "demo_seed_public": true,
+      "note": "Publicly known demo key - never use as a production trust root"
+    }
+  }
+}

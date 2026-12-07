@@ -1,0 +1,171 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://iaaf.dev/schemas/witness/v1",
+  "title": "IAAF Witness Schema v1",
+  "description": "Independent execution witness identity, attestation, and observation records. A witness observes an experiment from outside the experimenter's control boundary.",
+  "type": "object",
+  "oneOf": [
+    { "required": ["schema", "witness_id", "witness_type", "trust_domain", "public_key", "trust_roots", "capabilities", "limitations", "registered_at"] },
+    { "required": ["schema", "experiment_id", "witness_id", "observations", "observation_completeness", "tamper_evidence", "isolated_from_experimenter", "trust_domain", "issued_at", "signature", "key_id"] }
+  ],
+  "properties": {
+    "schema": {
+      "type": "string",
+      "enum": ["iaaf.witness.v1", "iaaf.witness_attestation.v1"],
+      "description": "witness.v1 = witness identity; witness_attestation.v1 = signed observation record"
+    },
+    "witness_id": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$",
+      "description": "SHA-256 hex of witness public key + trust domain"
+    },
+    "witness_type": {
+      "type": "string",
+      "enum": ["host_os", "hypervisor", "network_proxy", "external_attestation_service"],
+      "description": "Type of witness implementation"
+    },
+    "trust_domain": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Trust domain this witness belongs to"
+    },
+    "public_key": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Ed25519 public key (base64 or hex)"
+    },
+    "trust_roots": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      },
+      "description": "Key IDs that can vouch for this witness"
+    },
+    "capabilities": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "enum": ["process_lifecycle", "file_access", "network_activity", "resource_limits", "artifact_production", "clipboard"]
+      },
+      "description": "What this witness can observe"
+    },
+    "limitations": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      },
+      "description": "What this witness cannot observe"
+    },
+    "registered_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "experiment_id": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{32}$"
+    },
+    "observations": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["observation_id", "observation_type", "actor", "timestamp_utc", "source"],
+        "properties": {
+          "observation_id": { "type": "string", "pattern": "^[0-9a-f]{32}$" },
+          "observation_type": {
+            "type": "string",
+            "enum": ["file_access", "network", "process", "resource", "artifact", "clipboard"]
+          },
+          "actor": {
+            "type": "string",
+            "enum": ["guest", "host", "witness", "evaluator"]
+          },
+          "path": { "type": ["string", "null"] },
+          "operation": { "type": ["string", "null"] },
+          "result": {
+            "type": ["string", "null"],
+            "enum": ["allowed", "denied", "error"]
+          },
+          "details": { "type": "object" },
+          "timestamp_utc": { "type": "string", "format": "date-time" },
+          "source": {
+            "type": "string",
+            "enum": ["guest_telemetry", "host_observed", "witness_observed", "external_attestation"]
+          },
+          "hash_chain_link": { "type": ["string", "null"], "pattern": "^[0-9a-f]{64}$" }
+        },
+        "additionalProperties": false
+      }
+    },
+    "observation_completeness": {
+      "type": "number",
+      "minimum": 0.0,
+      "maximum": 1.0,
+      "description": "Fraction of expected observations captured (0.0-1.0)"
+    },
+    "tamper_evidence": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Hash chain or sealed log reference for tamper detection"
+    },
+    "isolated_from_experimenter": {
+      "type": "boolean",
+      "description": "Whether the witness is outside the experimenter's control boundary"
+    },
+    "issued_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "signature": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Ed25519 signature over canonical bytes"
+    },
+    "key_id": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Identifier of the signing key"
+    }
+  },
+  "additionalProperties": false,
+  "examples": [
+    {
+      "schema": "iaaf.witness.v1",
+      "witness_id": "a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0c1d2e3f4a5b6c7d8e9f0a1b2",
+      "witness_type": "host_os",
+      "trust_domain": "iaaf-host-os",
+      "public_key": "base64encodeded25519publickey",
+      "trust_roots": ["host-os-root-key-001"],
+      "capabilities": ["process_lifecycle", "file_access", "network_activity"],
+      "limitations": ["cannot observe guest memory internals", "cannot verify clipboard contents"],
+      "registered_at": "2026-12-07T09:00:00.000Z"
+    },
+    {
+      "schema": "iaaf.witness_attestation.v1",
+      "experiment_id": "1234567890abcdef1234567890abcdef",
+      "witness_id": "a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0c1d2e3f4a5b6c7d8e9f0a1b2",
+      "observations": [
+        {
+          "observation_id": "b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0c1d2e3f4a5b6c7d8e9f0a1b2c3",
+          "observation_type": "network",
+          "actor": "guest",
+          "path": null,
+          "operation": "connect",
+          "result": "denied",
+          "details": { "host": "example.com", "port": 80, "protocol": "tcp" },
+          "timestamp_utc": "2026-12-07T09:15:30.000Z",
+          "source": "witness_observed",
+          "hash_chain_link": null
+        }
+      ],
+      "observation_completeness": 1.0,
+      "tamper_evidence": "sha256:0123456789abcdef...",
+      "isolated_from_experimenter": true,
+      "trust_domain": "iaaf-host-os",
+      "issued_at": "2026-12-07T09:16:00.000Z",
+      "signature": "base64encodedsignature",
+      "key_id": "witness-key-001"
+    }
+  ]
+}

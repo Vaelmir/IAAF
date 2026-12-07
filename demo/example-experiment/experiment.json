@@ -1,0 +1,141 @@
+{
+  "schema": "iaaf.experiment.v1",
+  "experiment_id": "demo-exp-001",
+  "sealed_by": "iaaf-demo",
+  "goal": "Demonstrate Evidence Capsule creation and offline verification",
+  "target": "target.py",
+  "direction": "higher",
+  "delta_min": 0.5,
+  "epsilon0": 1e-9,
+  "rounds_cap": 1,
+  "eval_timeout_s": 60,
+  "agent_id": "demo-agent",
+  "disclaimer": "DEMONSTRATION ONLY. v0.1.0-alpha prototype. No independent execution witness. Confidentiality not claimed. No universal isolation guarantee. Not for production use. Demo signing key is publicly known - never use as a production trust root.",
+  "claims": [
+    {
+      "claim_id": "claim-metric-001",
+      "experiment_id": "demo-exp-001",
+      "proposition": "The target's metric() returns 42.0, a deterministic and verifiable value.",
+      "scope": "Single execution of eval.py against target.py, no external dependencies",
+      "required_evidence_types": ["execution_identity", "source_provenance", "evaluator_attestation", "artifact_manifest"],
+      "required_assurance_levels": {
+        "artifact_integrity": "VERIFIED",
+        "execution_identity": "UNKNOWN",
+        "measurement_validity": "UNKNOWN",
+        "execution_isolation": "UNKNOWN",
+        "reproducibility": "UNKNOWN",
+        "witness_trustworthiness": "UNKNOWN"
+      },
+      "verification_procedure": "Verify artifact SHA-256 hashes against manifest; verify capsule Ed25519 signature against trust policy. Execution identity and measurement validity are UNKNOWN without an independent witness.",
+      "falsification_conditions": [
+        "Capsule signature invalid or signer untrusted",
+        "Artifact hash mismatch against manifest",
+        "Missing evaluator_attestation evidence object"
+      ],
+      "known_limitations": [
+        "Single machine, single execution",
+        "No independent execution witness",
+        "No cross-backend replication",
+        "Demo signing key (publicly known - not a production trust root)",
+        "Execution identity, measurement validity, and source provenance are self-reported and cannot be independently verified in v0.1"
+      ],
+      "created_at": "2026-12-07T10:00:00.000Z",
+      "created_by": "iaaf-demo"
+    }
+  ],
+  "evidence_references": [
+    {
+      "claim_id": "claim-metric-001",
+      "evidence_id": "",
+      "evidence_type": "artifact_manifest",
+      "supports": true,
+      "sufficiency": "sufficient",
+      "recorded_at": "2026-12-07T10:00:00.000Z"
+    },
+    {
+      "claim_id": "claim-metric-001",
+      "evidence_id": "",
+      "evidence_type": "execution_identity",
+      "supports": true,
+      "sufficiency": "insufficient",
+      "recorded_at": "2026-12-07T10:00:00.000Z"
+    }
+  ],
+  "assurance_verdicts": [
+    {
+      "claim_id": "claim-metric-001",
+      "dimension": "artifact_integrity",
+      "status": "VERIFIED",
+      "evidence_references": [],
+      "verification_procedure": "SHA-256 hash comparison of artifact against capsule manifest",
+      "limitations": ["Verifies artifact integrity only, not execution correctness"],
+      "trusted_keys": ["demo-key-001"],
+      "determined_at": "2026-12-07T10:00:00.000Z",
+      "determined_by": "iaaf-demo"
+    },
+    {
+      "claim_id": "claim-metric-001",
+      "dimension": "execution_identity",
+      "status": "UNKNOWN",
+      "evidence_references": [],
+      "verification_procedure": "No independent execution witness observed the runtime environment",
+      "limitations": ["Self-reported execution identity; no independent witness in v0.1.0-alpha"],
+      "trusted_keys": [],
+      "determined_at": "2026-12-07T10:00:00.000Z",
+      "determined_by": "iaaf-demo"
+    },
+    {
+      "claim_id": "claim-metric-001",
+      "dimension": "measurement_validity",
+      "status": "UNKNOWN",
+      "evidence_references": [],
+      "verification_procedure": "No independent evaluator witness observed the metric measurement",
+      "limitations": ["Self-reported metric value; no independent evaluator in v0.1.0-alpha"],
+      "trusted_keys": [],
+      "determined_at": "2026-12-07T10:00:00.000Z",
+      "determined_by": "iaaf-demo"
+    },
+    {
+      "claim_id": "claim-metric-001",
+      "dimension": "execution_isolation",
+      "status": "UNKNOWN",
+      "evidence_references": [],
+      "verification_procedure": "No independent witness observed execution",
+      "limitations": ["No independent execution witness in v0.1.0-alpha"],
+      "trusted_keys": [],
+      "determined_at": "2026-12-07T10:00:00.000Z",
+      "determined_by": "iaaf-demo"
+    },
+    {
+      "claim_id": "claim-metric-001",
+      "dimension": "reproducibility",
+      "status": "UNKNOWN",
+      "evidence_references": [],
+      "verification_procedure": "No replication records in capsule",
+      "limitations": ["No cross-backend replication in v0.1.0-alpha"],
+      "trusted_keys": [],
+      "determined_at": "2026-12-07T10:00:00.000Z",
+      "determined_by": "iaaf-demo"
+    },
+    {
+      "claim_id": "claim-metric-001",
+      "dimension": "witness_trustworthiness",
+      "status": "UNKNOWN",
+      "evidence_references": [],
+      "verification_procedure": "No independent witness present",
+      "limitations": ["No independent witness in v0.1.0-alpha"],
+      "trusted_keys": [],
+      "determined_at": "2026-12-07T10:00:00.000Z",
+      "determined_by": "iaaf-demo"
+    }
+  ],
+  "artifact_manifest": {
+    "schema": "iaaf.artifact.v1",
+    "experiment_id": "demo-exp-001",
+    "artifacts": {},
+    "declared_outputs": ["result.json"],
+    "missing_declared_outputs": [],
+    "unexpected_outputs": [],
+    "sealed_at": "2026-12-07T10:00:00.000Z"
+  }
+}

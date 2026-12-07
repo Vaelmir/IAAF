@@ -1,0 +1,116 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://iaaf.dev/schemas/claim/v1",
+  "title": "IAAF Claim Schema v1",
+  "description": "A claim made by an autonomous experiment, with required evidence types, assurance levels, verification procedure, and falsification conditions.",
+  "type": "object",
+  "required": [
+    "schema", "claim_id", "experiment_id", "proposition", "scope",
+    "required_evidence_types", "required_assurance_levels",
+    "verification_procedure", "falsification_conditions", "known_limitations",
+    "created_at", "created_by"
+  ],
+  "properties": {
+    "schema": {
+      "type": "string",
+      "const": "iaaf.claim.v1",
+      "description": "Schema identifier and version"
+    },
+    "claim_id": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{32}$",
+      "description": "UUID4 hex, lowercase, stable identity for this claim"
+    },
+    "experiment_id": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{32}$",
+      "description": "UUID4 hex, lowercase, links claim to its experiment"
+    },
+    "proposition": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Human-readable assertion being made"
+    },
+    "scope": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Operating conditions and boundaries of the claim"
+    },
+    "required_evidence_types": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "string",
+        "enum": [
+          "execution_identity", "source_provenance", "witness_attestation",
+          "evaluator_attestation", "observation", "artifact_manifest",
+          "replication_record"
+        ]
+      },
+      "description": "Evidence types required to verify this claim"
+    },
+    "required_assurance_levels": {
+      "type": "object",
+      "minProperties": 1,
+      "additionalProperties": {
+        "type": "string",
+        "enum": ["VERIFIED", "INFERRED", "UNKNOWN", "BLOCKED", "CONTRADICTED"]
+      },
+      "description": "Minimum acceptable assurance status per dimension"
+    },
+    "verification_procedure": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Machine-verifiable description of how the claim is verified"
+    },
+    "falsification_conditions": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "string",
+        "minLength": 1
+      },
+      "description": "Conditions under which this claim would be refuted"
+    },
+    "known_limitations": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      },
+      "description": "Explicit limitations of this claim"
+    },
+    "created_at": {
+      "type": "string",
+      "format": "date-time",
+      "description": "ISO-8601 UTC timestamp when the claim was registered"
+    },
+    "created_by": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Identity of the agent or operator that created the claim"
+    }
+  },
+  "additionalProperties": false,
+  "examples": [
+    {
+      "schema": "iaaf.claim.v1",
+      "claim_id": "a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6",
+      "experiment_id": "1234567890abcdef1234567890abcdef",
+      "proposition": "The modification improved performance by 18% without changing existing functionality",
+      "scope": "Single target file, deterministic evaluator, 3 seeds, no held-out data",
+      "required_evidence_types": ["execution_identity", "source_provenance", "evaluator_attestation", "artifact_manifest"],
+      "required_assurance_levels": {
+        "artifact_integrity": "VERIFIED",
+        "execution_identity": "VERIFIED",
+        "measurement_validity": "VERIFIED",
+        "reproducibility": "INFERRED"
+      },
+      "verification_procedure": "Verify evaluator_attestation signature, confirm nonce echo, check gain > statistical floor, confirm source hashes match baseline",
+      "falsification_conditions": ["Evaluator signature invalid", "Gain below statistical floor", "Source hash mismatch", "Nonce mismatch"],
+      "known_limitations": ["Single machine result", "No cross-backend replication yet", "Witness not required for this claim"],
+      "created_at": "2026-12-07T09:15:00.000Z",
+      "created_by": "agent-001"
+    }
+  ]
+}
