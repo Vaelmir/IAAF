@@ -232,20 +232,37 @@ class Claim:
         }
 
     @classmethod
-    def from_dict(cls, d: dict) -> "Claim":
-        return cls(
-            claim_id=d["claim_id"],
-            experiment_id=d["experiment_id"],
-            proposition=d["proposition"],
-            scope=d["scope"],
-            required_evidence_types=list(d["required_evidence_types"]),
-            required_assurance_levels=dict(d["required_assurance_levels"]),
-            verification_procedure=d["verification_procedure"],
-            falsification_conditions=list(d["falsification_conditions"]),
-            known_limitations=list(d["known_limitations"]),
-            created_at=d["created_at"],
-            created_by=d["created_by"],
-        )
+    def from_dict(cls, d: dict):
+        """Build a Claim from a dict. Returns None on malformed input."""
+        try:
+            if not isinstance(d, dict):
+                return None
+            for _field in ("claim_id", "experiment_id", "proposition", "scope",
+                           "required_evidence_types", "required_assurance_levels",
+                           "verification_procedure", "falsification_conditions",
+                           "known_limitations", "created_at", "created_by"):
+                if _field not in d:
+                    return None
+            if not (isinstance(d.get("required_evidence_types"), list)
+                    and isinstance(d.get("required_assurance_levels"), dict)
+                    and isinstance(d.get("falsification_conditions"), list)
+                    and isinstance(d.get("known_limitations"), list)):
+                return None
+            return cls(
+                claim_id=d.get("claim_id"),
+                experiment_id=d.get("experiment_id"),
+                proposition=d.get("proposition"),
+                scope=d.get("scope"),
+                required_evidence_types=list(d.get("required_evidence_types")),
+                required_assurance_levels=dict(d.get("required_assurance_levels")),
+                verification_procedure=d.get("verification_procedure"),
+                falsification_conditions=list(d.get("falsification_conditions")),
+                known_limitations=list(d.get("known_limitations")),
+                created_at=d.get("created_at"),
+                created_by=d.get("created_by"),
+            )
+        except Exception:
+            return None
 
 
 @dataclass
@@ -296,15 +313,24 @@ class EvidenceReference:
         }
 
     @classmethod
-    def from_dict(cls, d: dict) -> "EvidenceReference":
-        return cls(
-            claim_id=d["claim_id"],
-            evidence_id=d["evidence_id"],
-            evidence_type=d["evidence_type"],
-            supports=bool(d.get("supports", True)),
-            sufficiency=d.get("sufficiency", "sufficient"),
-            recorded_at=d.get("recorded_at", ""),
-        )
+    def from_dict(cls, d: dict):
+        """Build an EvidenceReference from a dict. Returns None on malformed input."""
+        try:
+            if not isinstance(d, dict):
+                return None
+            if not all(_f in d for _f in ("claim_id", "evidence_id", "evidence_type",
+                                          "supports", "sufficiency", "recorded_at")):
+                return None
+            return cls(
+                claim_id=d.get("claim_id"),
+                evidence_id=d.get("evidence_id"),
+                evidence_type=d.get("evidence_type"),
+                supports=bool(d.get("supports", True)),
+                sufficiency=d.get("sufficiency", "sufficient"),
+                recorded_at=d.get("recorded_at", ""),
+            )
+        except Exception:
+            return None
 
 
 @dataclass
@@ -382,33 +408,71 @@ class Capsule:
         }
 
     @classmethod
-    def from_dict(cls, d: dict) -> "Capsule":
-        return cls(
-            schema=d["schema"],
-            capsule_id=d["capsule_id"],
-            experiment_id=d["experiment_id"],
-            sealed_at=d["sealed_at"],
-            sealed_by=d["sealed_by"],
-            charter=d["charter"],
-            grant=d["grant"],
-            claims=[Claim.from_dict(c) for c in d.get("claims", [])],
-            evidence_references=[EvidenceReference.from_dict(e)
-                                 for e in d.get("evidence_references", [])],
-            evidence_objects=d.get("evidence_objects", {}),
-            assurance_verdicts=[AssuranceVerdict(
-                claim_id=v["claim_id"], dimension=v["dimension"],
-                status=v["status"], evidence_references=list(v["evidence_references"]),
-                verification_procedure=v["verification_procedure"],
-                limitations=list(v["limitations"]),
-                trusted_keys=list(v["trusted_keys"]),
-                determined_at=v["determined_at"],
-                determined_by=v["determined_by"],
-            ) for v in d.get("assurance_verdicts", [])],
-            replication_records=d.get("replication_records", []),
-            signature=d["signature"],
-            key_id=d["key_id"],
-            disclaimer=d.get("disclaimer", ""),
-        )
+    def from_dict(cls, d: dict):
+        """Build a Capsule from a dict. Returns None on malformed input."""
+        try:
+            if not isinstance(d, dict):
+                return None
+            for _field in ("schema", "capsule_id", "experiment_id", "sealed_at",
+                           "sealed_by", "charter", "grant", "signature", "key_id"):
+                if _field not in d:
+                    return None
+            if not (isinstance(d.get("charter"), dict)
+                    and isinstance(d.get("grant"), dict)
+                    and isinstance(d.get("claims"), list)
+                    and isinstance(d.get("evidence_references"), list)
+                    and isinstance(d.get("evidence_objects"), dict)
+                    and isinstance(d.get("assurance_verdicts"), list)
+                    and isinstance(d.get("replication_records"), list)):
+                return None
+            claims = [Claim.from_dict(c) for c in d.get("claims", [])]
+            evidence_references = [EvidenceReference.from_dict(e)
+                                   for e in d.get("evidence_references", [])]
+            if any(c is None for c in claims) or any(e is None for e in evidence_references):
+                return None
+            verdicts = []
+            for v in d.get("assurance_verdicts", []):
+                if not isinstance(v, dict):
+                    return None
+                if not all(_f in v for _f in ("claim_id", "dimension", "status",
+                                               "evidence_references",
+                                               "verification_procedure",
+                                               "limitations", "trusted_keys",
+                                               "determined_at", "determined_by")):
+                    return None
+                if not (isinstance(v.get("evidence_references"), list)
+                        and isinstance(v.get("limitations"), list)
+                        and isinstance(v.get("trusted_keys"), list)):
+                    return None
+                verdicts.append(AssuranceVerdict(
+                    claim_id=v.get("claim_id"), dimension=v.get("dimension"),
+                    status=v.get("status"),
+                    evidence_references=list(v.get("evidence_references")),
+                    verification_procedure=v.get("verification_procedure"),
+                    limitations=list(v.get("limitations")),
+                    trusted_keys=list(v.get("trusted_keys")),
+                    determined_at=v.get("determined_at"),
+                    determined_by=v.get("determined_by"),
+                ))
+            return cls(
+                schema=d.get("schema"),
+                capsule_id=d.get("capsule_id"),
+                experiment_id=d.get("experiment_id"),
+                sealed_at=d.get("sealed_at"),
+                sealed_by=d.get("sealed_by"),
+                charter=d.get("charter"),
+                grant=d.get("grant"),
+                claims=claims,
+                evidence_references=evidence_references,
+                evidence_objects=d.get("evidence_objects"),
+                assurance_verdicts=verdicts,
+                replication_records=d.get("replication_records"),
+                signature=d.get("signature"),
+                key_id=d.get("key_id"),
+                disclaimer=d.get("disclaimer", ""),
+            )
+        except Exception:
+            return None
 
 
 def _archive_name_for(path: Path) -> str:
@@ -552,6 +616,8 @@ def extract_capsule_archive(data: bytes) -> tuple[Capsule, dict[str, bytes], dic
             raise ValueError("missing capsule.json")
         capsule_dict = json.loads(zf.read("capsule.json").decode("utf-8"))
         capsule = Capsule.from_dict(capsule_dict)
+        if capsule is None:
+            raise ValueError("invalid capsule.json: malformed capsule structure")
 
         # Read evidence/
         evidence_files = {}
@@ -607,19 +673,58 @@ def verify_capsule_integrity(capsule: Capsule, evidence_files: dict[str, bytes],
         return report
 
     # Validate timestamps across all protocol objects.
-    # RFC3339-compatible: must start with date-time, may include timezone offset,
-    # no space or arbitrary-character separators instead of T.
+    # Required timestamps: missing → BLOCKED.
+    # Optional timestamps: missing → accepted; present but invalid → BLOCKED.
+    # Canonical format: ISO-8601 RFC3339-compatible, must use 'T' separator,
+    # must include timezone offset.
     from datetime import datetime
 
-    def _validate_timestamp(ts_value, ts_name: str) -> bool:
-        """Validate a single timestamp value. Returns True if valid."""
-        if ts_value is None or not isinstance(ts_value, str) or not ts_value:
+    # Extract charter, grant, and manifest before timestamp validation
+    charter = capsule.charter
+    grant = capsule.grant
+
+    # Find artifact manifest evidence object
+    manifest = None
+    for ev_obj in capsule.evidence_objects.values():
+        if ev_obj.get("schema") == "iaaf.artifact.v1":
+            manifest = ev_obj
+            break
+
+    def _validate_timestamp(ts_value, ts_name: str, required: bool = False) -> bool:
+        """Validate a single timestamp value against strict RFC3339 grammar.
+
+        Args:
+            ts_value: The timestamp value (may be None for optional fields).
+            ts_name: Field name used in error messages.
+            required: If True, missing/None values are errors. If False,
+                missing/None values are accepted (optional fields).
+
+        Returns True if valid (or missing for optional fields).
+        Sets report errors and overall_status=BLOCKED on invalid values.
+        Never raises uncaught exceptions.
+        """
+        # Missing value: BLOCKED only if required, otherwise accepted
+        if ts_value is None:
+            if required:
+                report["errors"].append(
+                    f"missing required timestamp in {ts_name}")
+                report["overall_status"] = "BLOCKED"
+                return False
+            return True
+        # Must be a non-empty string
+        if not isinstance(ts_value, str) or not ts_value:
             report["errors"].append(
                 f"missing or invalid timestamp in {ts_name}: {ts_value!r}")
             report["overall_status"] = "BLOCKED"
             return False
-        # Reject non-T separators (e.g. space) before fromisoformat accepts them
-        if len(ts_value) < 10 or ts_value[4] != "-" or ts_value[7] != "-" or ts_value[10] != "T":
+        # Reject strings too short to contain date-time-T separator
+        if len(ts_value) < 20:
+            report["errors"].append(
+                f"malformed timestamp in {ts_name}: {ts_value!r}")
+            report["overall_status"] = "BLOCKED"
+            return False
+        # Reject non-T separators before fromisoformat
+        if ts_value[4] != "-" or ts_value[7] != "-" or ts_value[10] != "T":
             report["errors"].append(
                 f"malformed timestamp in {ts_name}: {ts_value!r}")
             report["overall_status"] = "BLOCKED"
@@ -638,47 +743,68 @@ def verify_capsule_integrity(capsule: Capsule, evidence_files: dict[str, bytes],
             return False
         return True
 
-    # Capsule-level timestamp
-    _validate_timestamp(capsule.sealed_at, "capsule.sealed_at")
+    def _ts_of(obj, field: str):
+        """Safely get a field from a dict or object, returning None on failure."""
+        try:
+            if isinstance(obj, dict):
+                return obj.get(field)
+            return getattr(obj, field, None)
+        except Exception:
+            return None
 
-    # Charter timestamps
-    charter = capsule.charter
-    if charter:
-        for ts_field in ("sealed_at", "issued_at", "created_at"):
-            ts = charter.get(ts_field)
-            _validate_timestamp(ts, f"charter.{ts_field}")
+    def _obj_id(obj, id_field: str, prefix: str) -> str:
+        """Safely format an object identity label for error messages."""
+        try:
+            val = _ts_of(obj, id_field) if isinstance(obj, dict) else getattr(obj, id_field, None)
+            return str(val) if val else "unknown"
+        except Exception:
+            return "unknown"
 
-    # Grant timestamps
-    grant = capsule.grant
-    if grant:
-        for ts_field in ("issued_at", "created_at", "expires_at"):
-            ts = grant.get(ts_field)
-            _validate_timestamp(ts, f"grant.{ts_field}")
+    # Required timestamps: missing or invalid → BLOCKED
+    _validate_timestamp(capsule.sealed_at, "capsule.sealed_at", required=True)
+
+    # Optional timestamps: missing → accepted; present but invalid → BLOCKED.
+    # Charter timestamps (present-only validation)
+    if isinstance(charter, dict):
+        for _f in ("sealed_at", "issued_at", "created_at"):
+            _validate_timestamp(charter.get(_f), f"charter.{_f}", required=False)
+    # Grant timestamps: expires_at=None is explicitly allowed (optional)
+    if isinstance(grant, dict):
+        for _f in ("issued_at", "created_at", "expires_at"):
+            _validate_timestamp(grant.get(_f), f"grant.{_f}", required=False)
 
     # Claim timestamps
     for claim in capsule.claims:
-        ts = claim.get("created_at") if isinstance(claim, dict) else getattr(claim, "created_at", None)
-        _validate_timestamp(ts, f"claim.{claim.claim_id if isinstance(claim, Claim) else 'unknown'}.created_at")
+        _validate_timestamp(
+            _ts_of(claim, "created_at"),
+            f"claim.{_obj_id(claim, 'claim_id', 'claim')}.created_at",
+            required=False)
 
     # Evidence reference timestamps
     for ref in capsule.evidence_references:
-        ts = ref.recorded_at if hasattr(ref, "recorded_at") else ref.get("recorded_at")
-        _validate_timestamp(ts, f"evidence_reference.{ref.evidence_id if hasattr(ref, 'evidence_id') else 'unknown'}.recorded_at")
+        _validate_timestamp(
+            _ts_of(ref, "recorded_at"),
+            f"evidence_reference.{_obj_id(ref, 'evidence_id', 'ref')}.recorded_at",
+            required=False)
 
     # Assurance verdict timestamps
     for verdict in capsule.assurance_verdicts:
-        ts = verdict.determined_at if hasattr(verdict, "determined_at") else verdict.get("determined_at")
-        _validate_timestamp(ts, f"assurance_verdict.{verdict.claim_id if isinstance(verdict, AssuranceVerdict) else 'unknown'}.determined_at")
+        _validate_timestamp(
+            _ts_of(verdict, "determined_at"),
+            f"assurance_verdict.{_obj_id(verdict, 'claim_id', 'v')}.determined_at",
+            required=False)
 
     # Artifact manifest timestamps
-    manifest = None
-    for ev_obj in capsule.evidence_objects.values():
-        if ev_obj.get("schema") == "iaaf.artifact.v1":
-            manifest = ev_obj
-            break
-    if manifest:
-        ts = manifest.get("sealed_at")
-        _validate_timestamp(ts, "artifact_manifest.sealed_at")
+    if isinstance(manifest, dict):
+        _validate_timestamp(
+            manifest.get("sealed_at"), "artifact_manifest.sealed_at", required=False)
+
+    # 4a. Capsule experiment identity must be a nonempty string.
+    if not isinstance(capsule.experiment_id, str) or not capsule.experiment_id:
+        report["errors"].append(
+            f"capsule missing experiment_id")
+        report["evidence_valid"] = False
+        report["artifacts_valid"] = False
 
     # 1. Verify signature
     public_key = trust_policy.public_key_for(capsule.key_id)
@@ -707,12 +833,12 @@ def verify_capsule_integrity(capsule: Capsule, evidence_files: dict[str, bytes],
             report["errors"].append("capsule signature verification failed")
 
     # 2. Verify artifacts against manifest
-    # Find the artifact manifest evidence object (keyed by content hash)
+    manifest_count = 0
     manifest = None
-    for ev_id, ev_obj in capsule.evidence_objects.items():
+    for ev_obj in capsule.evidence_objects.values():
         if ev_obj.get("schema") == "iaaf.artifact.v1":
+            manifest_count += 1
             manifest = ev_obj
-            break
     if manifest:
         expected_artifacts = manifest.get("artifacts", {})
         all_valid = True
@@ -808,7 +934,10 @@ def verify_capsule_integrity(capsule: Capsule, evidence_files: dict[str, bytes],
 
     # 4b. Charter experiment identity must match capsule experiment_id.
     charter = capsule.charter
-    if charter:
+    if not isinstance(charter, dict):
+        report["errors"].append("charter missing or not an object")
+        report["evidence_valid"] = False
+    else:
         charter_exp = charter.get("experiment_id")
         if not isinstance(charter_exp, str) or not charter_exp:
             report["errors"].append("charter missing experiment_id")
@@ -821,7 +950,10 @@ def verify_capsule_integrity(capsule: Capsule, evidence_files: dict[str, bytes],
 
     # 4c. Grant experiment identity must match capsule experiment_id.
     grant = capsule.grant
-    if grant:
+    if not isinstance(grant, dict):
+        report["errors"].append("grant missing or not an object")
+        report["evidence_valid"] = False
+    else:
         grant_exp = grant.get("experiment_id")
         if not isinstance(grant_exp, str) or not grant_exp:
             report["errors"].append("grant missing experiment_id")

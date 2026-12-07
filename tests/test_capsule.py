@@ -100,10 +100,32 @@ class TestCapsuleCreateVerify(unittest.TestCase):
                 extracted, ev, art, trust_policy)
             self.assertTrue(report["signature_valid"])
             self.assertTrue(report["signer_trusted"])
-            # No artifact manifest → evidence_valid is False → overall BLOCKED
+            # No artifact manifest → evidence_valid False → overall BLOCKED
             self.assertEqual(report["overall_status"], "BLOCKED")
         finally:
             shutil.rmtree(tmpdir, ignore_errors=True)
+
+    def test_cli_generated_demo_experiment_passes_timestamp_validation(self):
+        """End-to-end CLI demo capsule must not be BLOCKED for timestamps."""
+        from iaaf import cli as cli_mod
+        archive_path = Path(tempfile.mkdtemp()) / "cli-e2e.iaaf"
+        self.assertEqual(cli_mod.main([
+            "capsule", "create", "demo/example-experiment",
+            "-o", str(archive_path), "--key-id", "demo-key-001",
+        ]), 0)
+        import io
+        from contextlib import redirect_stdout
+        out = io.StringIO()
+        with redirect_stdout(out):
+            rc = cli_mod.main([
+                "capsule", "verify", str(archive_path),
+                "-p", "demo/trust-policy.json",
+            ])
+        text = out.getvalue()
+        self.assertEqual(rc, 0)
+        self.assertNotIn("timestamp", text.lower())
+        self.assertIn("Overall Status: UNKNOWN", text)
+        self.assertIn("artifact_integrity                  VERIFIED", text)
 
 
 class TestTamperDetection(unittest.TestCase):
@@ -1137,7 +1159,7 @@ class TestMalformedTimestamps(unittest.TestCase):
             trust_policy = capsule_mod.load_trust_policy(policy_path)
             report = capsule_mod.verify_capsule_integrity(
                 extracted, ev, art, trust_policy)
-            self.assertNotIn("timestamp", report.get("errors", []))
+            self.assertNotIn("timestamp", str(report.get("errors", [])).lower())
         finally:
             shutil.rmtree(tmpdir, ignore_errors=True)
 
@@ -1155,7 +1177,23 @@ class TestMalformedTimestamps(unittest.TestCase):
             trust_policy = capsule_mod.load_trust_policy(policy_path)
             report = capsule_mod.verify_capsule_integrity(
                 extracted, ev, art, trust_policy)
-            self.assertNotIn("timestamp", report.get("errors", []))
+            self.assertNotIn("timestamp", str(report.get("errors", [])).lower())
+        finally:
+            shutil.rmtree(tmpdir, ignore_errors=True)
+
+    def test_timestamp_date_only_rejected(self):
+        """A date-only value rejected without exception."""
+        tmpdir = tempfile.mkdtemp()
+        try:
+            capsule = _make_capsule_dict()
+            capsule.sealed_at = "2026-12-07"
+            _sign_capsule(capsule, _demo_seed(), "demo-key-001")
+            archive = _archive_to_bytes(capsule, {"demo-key-001": capsule.signature})
+            policy_path = _write_trust_policy(tmpdir, _make_trust_policy())
+            extracted, ev, art, sigs = capsule_mod.extract_capsule_archive(archive)
+            trust_policy = capsule_mod.load_trust_policy(policy_path)
+            report = capsule_mod.verify_capsule_integrity(extracted, ev, art, trust_policy)
+            self.assertEqual(report["overall_status"], "BLOCKED")
         finally:
             shutil.rmtree(tmpdir, ignore_errors=True)
 
