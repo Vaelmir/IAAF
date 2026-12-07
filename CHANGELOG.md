@@ -128,3 +128,46 @@ Windows runner).
 Host-side tests: 187 pass (148 original + 39 capsule tests).
 Sandbox-backed tests not rerun during release hardening (require provisioned
 Windows runner).
+
+## v0.1.4-alpha (released)
+
+### Fixed
+- **Critical: Unsupported schema version → explicit BLOCKED.** Unknown capsule
+  schema versions now produce explicit BLOCKED with a clear error, not UNKNOWN.
+- **Critical: Mandatory experiment identity enforcement.** Artifact manifest
+  and referenced evidence objects must have a nonempty `experiment_id` that
+  exactly matches the capsule's `experiment_id`. Missing, null, empty, or
+  mismatched experiment IDs cause rejection. Multiple artifact manifests are
+  rejected.
+- **Critical: Cross-experiment regression test strengthened.** The test now
+  re-signs the modified capsule with a valid key and verifies that signature
+  validation passes while evidence binding fails with BLOCKED.
+- **Critical: Compression-ratio test fixed.** Now uses ZIP_DEFLATED with
+  highly compressible data, verifying the compression ratio exceeds 100x
+  without environment-dependent skips.
+- **Timestamp validation hardened.** Replaced regex-only validation with
+  strict `datetime.fromisoformat()` parsing. Rejects null, non-string,
+  impossible calendar values (month 99, day 30 in February, hour 99, etc.),
+  missing timezones, and malformed fractional seconds. Invalid timestamps
+  produce BLOCKED with explicit validation error.
+- **Signer role tests strengthened.** Evaluator-only signing keys are
+  rejected; unknown signers are rejected; untrusted signers are rejected;
+  correctly authorized capsule signers pass signature verification.
+- **Archive security regression tests.** Added tests for aggregate size
+  (>200 MB), compression ratio (>100x), duplicate members, path traversal
+  (backslash and forward slash), Windows drive-qualified paths, UNC paths,
+  and symlinks.
+
+### Changed
+- `iaaf/capsule.py` — verifier trust-boundary hardening: unsupported schema
+  versions → BLOCKED, missing experiment_id → rejection, multiple manifests →
+  rejection, timestamp validation → BLOCKED, missing evidence references →
+  rejection
+- `tests/test_capsule.py` — 44 tests (up from 39), including cross-experiment
+  evidence binding, impossible timestamps, multiple manifests, compression
+  ratio with ZIP_DEFLATED
+
+### Testing note
+Host-side tests: 192 pass (148 original + 44 capsule tests).
+Sandbox-backed tests not rerun during release hardening (require provisioned
+Windows runner).

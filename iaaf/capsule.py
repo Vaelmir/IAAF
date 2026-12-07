@@ -603,26 +603,31 @@ def verify_capsule_integrity(capsule: Capsule, evidence_files: dict[str, bytes],
     if capsule.schema != "iaaf.capsule.v1":
         report["errors"].append(
             f"unsupported capsule schema version: {capsule.schema}")
+        report["overall_status"] = "BLOCKED"
         return report
 
     # Validate timestamps
     from datetime import datetime, timezone
     for ts_field in ("sealed_at",):
         ts = getattr(capsule, ts_field, None)
-        if ts is not None:
-            try:
-                # Python 3.11+ fromisoformat handles 'Z' and offsets
-                parsed = datetime.fromisoformat(ts)
-                if parsed.tzinfo is None:
-                    report["errors"].append(
-                        f"timestamp missing timezone in {ts_field}: {ts}")
-                    report["overall_status"] = "BLOCKED"
-                    return report
-            except ValueError as e:
+        if ts is None or not isinstance(ts, str) or not ts:
+            report["errors"].append(
+                f"missing or invalid timestamp in {ts_field}: {ts!r}")
+            report["overall_status"] = "BLOCKED"
+            return report
+        try:
+            # Python 3.11+ fromisoformat handles 'Z' and offsets
+            parsed = datetime.fromisoformat(ts)
+            if parsed.tzinfo is None:
                 report["errors"].append(
-                    f"malformed timestamp in {ts_field}: {ts} ({e})")
+                    f"timestamp missing timezone in {ts_field}: {ts}")
                 report["overall_status"] = "BLOCKED"
                 return report
+        except ValueError as e:
+            report["errors"].append(
+                f"malformed timestamp in {ts_field}: {ts} ({e})")
+            report["overall_status"] = "BLOCKED"
+            return report
 
     # 1. Verify signature
     public_key = trust_policy.public_key_for(capsule.key_id)
@@ -695,25 +700,35 @@ def verify_capsule_integrity(capsule: Capsule, evidence_files: dict[str, bytes],
     report["evidence_valid"] = all_evidence_valid
 
     # 4. Cross-experiment evidence binding checks
-    # The artifact manifest's experiment_id must match the capsule's
+    # The artifact manifest's experiment_id must match the capsule's.
+    # Reject missing, null, empty, or mismatched experiment IDs.
+    manifest_count = 0
     manifest = None
     for ev_obj in capsule.evidence_objects.values():
         if ev_obj.get("schema") == "iaaf.artifact.v1":
+            manifest_count += 1
             manifest = ev_obj
-            break
-    if manifest:
+    if manifest_count > 1:
+        report["errors"].append(
+            f"multiple artifact manifests found ({manifest_count}); "
+            f"expected exactly one")
+        report["evidence_valid"] = False
+        report["artifacts_valid"] = False
+    elif manifest:
         manifest_exp = manifest.get("experiment_id")
-        if manifest_exp is not None and manifest_exp != capsule.experiment_id:
+        if not isinstance(manifest_exp, str) or not manifest_exp:
+            report["errors"].append(
+                "artifact manifest missing experiment_id")
+            report["evidence_valid"] = False
+            report["artifacts_valid"] = False
+        elif manifest_exp != capsule.experiment_id:
             report["errors"].append(
                 f"artifact manifest experiment_id {manifest_exp} does not match "
                 f"capsule experiment_id {capsule.experiment_id}")
             report["evidence_valid"] = False
-    else:
-        # No manifest means we can't cross-check, but we already flagged it
-        pass
 
     # Every evidence reference must resolve to an existing evidence object
-    # and belong to the same experiment.
+    # and belong to the same experiment. Missing experiment IDs are rejected.
     for ref in capsule.evidence_references:
         ref_evidence = capsule.evidence_objects.get(ref.evidence_id)
         if ref_evidence is None:
@@ -722,7 +737,11 @@ def verify_capsule_integrity(capsule: Capsule, evidence_files: dict[str, bytes],
             report["evidence_valid"] = False
             continue
         ref_exp = ref_evidence.get("experiment_id")
-        if ref_exp is not None and ref_exp != capsule.experiment_id:
+        if not isinstance(ref_exp, str) or not ref_exp:
+            report["errors"].append(
+                f"evidence {ref.evidence_id} missing experiment_id")
+            report["evidence_valid"] = False
+        elif ref_exp != capsule.experiment_id:
             report["errors"].append(
                 f"evidence {ref.evidence_id} experiment_id {ref_exp} does not match "
                 f"capsule experiment_id {capsule.experiment_id}")

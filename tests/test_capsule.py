@@ -206,7 +206,8 @@ class TestTamperDetection(unittest.TestCase):
 
         Re-signs the altered capsule with a valid key and retains evidence
         bound to experiment A. The verifier must reject the
-        experiment/evidence identity mismatch.
+        experiment/evidence identity mismatch even when the signature is
+        valid.
         """
         tmpdir = tempfile.mkdtemp()
         try:
@@ -235,6 +236,8 @@ class TestTamperDetection(unittest.TestCase):
             extracted, ev, art, sigs = capsule_mod.extract_capsule_archive(archive_a)
             # Change experiment_id to exp-B but keep evidence bound to exp-A
             extracted.experiment_id = "exp-B"
+            # Re-sign the altered capsule with the valid key
+            _sign_capsule(extracted, _demo_seed(), "demo-key-001")
             archive_b = _archive_to_bytes(extracted,
                                           {"demo-key-001": extracted.signature})
 
@@ -243,13 +246,200 @@ class TestTamperDetection(unittest.TestCase):
             trust_policy = capsule_mod.load_trust_policy(policy_path)
             report = capsule_mod.verify_capsule_integrity(
                 extracted2, ev2, art2, trust_policy)
-            # Cross-experiment substitution must be rejected
+            # Signature must be valid (re-signed with valid key)
+            self.assertTrue(report["signature_valid"])
+            self.assertTrue(report["signer_trusted"])
+            # Evidence binding must fail
             self.assertNotEqual(report["overall_status"], "VERIFIED")
             self.assertEqual(extracted2.experiment_id, "exp-B")
             # Evidence binding error must be recorded
             self.assertTrue(
                 any("experiment_id" in e.lower() for e in report.get("errors", [])),
                 f"Expected experiment_id mismatch error, got: {report.get('errors')}")
+        finally:
+            shutil.rmtree(tmpdir, ignore_errors=True)
+
+    def test_cross_experiment_missing_manifest_experiment_id(self):
+        """Artifact manifest missing experiment_id must be rejected."""
+        tmpdir = tempfile.mkdtemp()
+        try:
+            capsule = _make_capsule_dict()
+            # Add manifest without experiment_id
+            manifest = {
+                "schema": "iaaf.artifact.v1",
+                "artifacts": {},
+                "declared_outputs": [],
+                "missing_declared_outputs": [],
+                "unexpected_outputs": [],
+                "sealed_at": "2026-12-07T10:00:00.000Z",
+            }
+            manifest_id = capsule_mod._sha256_bytes(
+                capsule_mod._canonical_json(manifest))
+            capsule.evidence_objects[manifest_id] = manifest
+            _sign_capsule(capsule, _demo_seed(), "demo-key-001")
+            archive = _archive_to_bytes(capsule,
+                                        {"demo-key-001": capsule.signature})
+
+            policy_path = _write_trust_policy(tmpdir, _make_trust_policy())
+            extracted, ev, art, sigs = capsule_mod.extract_capsule_archive(archive)
+            trust_policy = capsule_mod.load_trust_policy(policy_path)
+            report = capsule_mod.verify_capsule_integrity(
+                extracted, ev, art, trust_policy)
+            self.assertNotEqual(report["overall_status"], "VERIFIED")
+            self.assertTrue(
+                any("experiment_id" in e.lower() for e in report.get("errors", [])),
+                f"Expected missing experiment_id error, got: {report.get('errors')}")
+        finally:
+            shutil.rmtree(tmpdir, ignore_errors=True)
+
+    def test_cross_experiment_missing_evidence_experiment_id(self):
+        """Referenced evidence missing experiment_id must be rejected."""
+        tmpdir = tempfile.mkdtemp()
+        try:
+            capsule = _make_capsule_dict()
+            # Add evidence object without experiment_id
+            evidence_obj = {
+                "schema": "iaaf.execution.v1",
+                "runtime": "3.11.9",
+                "files": {},
+            }
+            evidence_id = capsule_mod._sha256_bytes(
+                capsule_mod._canonical_json(evidence_obj))
+            capsule.evidence_objects[evidence_id] = evidence_obj
+            # Reference it but with empty experiment_id in the reference
+            capsule.evidence_references.append(capsule_mod.EvidenceReference(
+                claim_id="claim-1",
+                evidence_id=evidence_id,
+                evidence_type="execution_identity",
+                supports=True,
+                sufficiency="sufficient",
+                recorded_at="2026-12-07T10:00:00.000Z",
+            ))
+            _sign_capsule(capsule, _demo_seed(), "demo-key-001")
+            archive = _archive_to_bytes(capsule,
+                                        {"demo-key-001": capsule.signature})
+
+            policy_path = _write_trust_policy(tmpdir, _make_trust_policy())
+            extracted, ev, art, sigs = capsule_mod.extract_capsule_archive(archive)
+            trust_policy = capsule_mod.load_trust_policy(policy_path)
+            report = capsule_mod.verify_capsule_integrity(
+                extracted, ev, art, trust_policy)
+            self.assertNotEqual(report["overall_status"], "VERIFIED")
+            self.assertTrue(
+                any("experiment_id" in e.lower() for e in report.get("errors", [])),
+                f"Expected missing evidence experiment_id error, got: {report.get('errors')}")
+        finally:
+            shutil.rmtree(tmpdir, ignore_errors=True)
+
+    def test_cross_experiment_multiple_manifests(self):
+        """Multiple artifact manifests must be rejected."""
+        tmpdir = tempfile.mkdtemp()
+        try:
+            capsule = _make_capsule_dict()
+            # Add two artifact manifests with different sealed_at times
+            # so they have different SHA-256 keys
+            for i in range(2):
+                manifest = {
+                    "schema": "iaaf.artifact.v1",
+                    "experiment_id": capsule.experiment_id,
+                    "artifacts": {},
+                    "declared_outputs": [],
+                    "missing_declared_outputs": [],
+                    "unexpected_outputs": [],
+                    "sealed_at": f"2026-12-07T10:00:0{i}.000Z",
+                }
+                manifest_id = capsule_mod._sha256_bytes(
+                    capsule_mod._canonical_json(manifest))
+                capsule.evidence_objects[manifest_id] = manifest
+            _sign_capsule(capsule, _demo_seed(), "demo-key-001")
+            archive = _archive_to_bytes(capsule,
+                                        {"demo-key-001": capsule.signature})
+
+            policy_path = _write_trust_policy(tmpdir, _make_trust_policy())
+            extracted, ev, art, sigs = capsule_mod.extract_capsule_archive(archive)
+            trust_policy = capsule_mod.load_trust_policy(policy_path)
+            report = capsule_mod.verify_capsule_integrity(
+                extracted, ev, art, trust_policy)
+            self.assertNotEqual(report["overall_status"], "VERIFIED")
+            self.assertTrue(
+                any("multiple artifact manifests" in e.lower()
+                    for e in report.get("errors", [])),
+                f"Expected multiple manifests error, got: {report.get('errors')}")
+        finally:
+            shutil.rmtree(tmpdir, ignore_errors=True)
+
+    def test_cross_experiment_mismatched_evidence_experiment_id(self):
+        """Evidence with mismatched experiment_id must be rejected."""
+        tmpdir = tempfile.mkdtemp()
+        try:
+            capsule = _make_capsule_dict(experiment_id="exp-A")
+            # Add evidence object bound to exp-B
+            evidence_obj = {
+                "schema": "iaaf.execution.v1",
+                "experiment_id": "exp-B",
+                "runtime": "3.11.9",
+                "files": {},
+            }
+            evidence_id = capsule_mod._sha256_bytes(
+                capsule_mod._canonical_json(evidence_obj))
+            capsule.evidence_objects[evidence_id] = evidence_obj
+            # Reference the evidence object with mismatched experiment_id
+            capsule.evidence_references.append(capsule_mod.EvidenceReference(
+                claim_id="claim-1",
+                evidence_id=evidence_id,
+                evidence_type="execution_identity",
+                supports=True,
+                sufficiency="sufficient",
+                recorded_at="2026-12-07T10:00:00.000Z",
+            ))
+            _sign_capsule(capsule, _demo_seed(), "demo-key-001")
+            archive = _archive_to_bytes(capsule,
+                                        {"demo-key-001": capsule.signature})
+
+            policy_path = _write_trust_policy(tmpdir, _make_trust_policy())
+            extracted, ev, art, sigs = capsule_mod.extract_capsule_archive(archive)
+            trust_policy = capsule_mod.load_trust_policy(policy_path)
+            report = capsule_mod.verify_capsule_integrity(
+                extracted, ev, art, trust_policy)
+            # Mismatched experiment_id must be rejected
+            self.assertNotEqual(report["overall_status"], "VERIFIED")
+            # Evidence binding must fail
+            self.assertFalse(report["evidence_valid"])
+            # Either a not-found error or a mismatch error should be present
+            errors = report.get("errors", [])
+            self.assertTrue(
+                any("experiment_id" in e.lower() or "not found" in e.lower()
+                    for e in errors),
+                f"Expected experiment_id or not-found error, got: {errors}")
+        finally:
+            shutil.rmtree(tmpdir, ignore_errors=True)
+
+    def test_cross_experiment_references_missing_evidence(self):
+        """Evidence reference to nonexistent evidence must be rejected."""
+        tmpdir = tempfile.mkdtemp()
+        try:
+            capsule = _make_capsule_dict()
+            capsule.evidence_references.append(capsule_mod.EvidenceReference(
+                claim_id="claim-1",
+                evidence_id="nonexistent-evidence-id",
+                evidence_type="execution_identity",
+                supports=True,
+                sufficiency="sufficient",
+                recorded_at="2026-12-07T10:00:00.000Z",
+            ))
+            _sign_capsule(capsule, _demo_seed(), "demo-key-001")
+            archive = _archive_to_bytes(capsule,
+                                        {"demo-key-001": capsule.signature})
+
+            policy_path = _write_trust_policy(tmpdir, _make_trust_policy())
+            extracted, ev, art, sigs = capsule_mod.extract_capsule_archive(archive)
+            trust_policy = capsule_mod.load_trust_policy(policy_path)
+            report = capsule_mod.verify_capsule_integrity(
+                extracted, ev, art, trust_policy)
+            self.assertNotEqual(report["overall_status"], "VERIFIED")
+            self.assertTrue(
+                any("not found" in e.lower() for e in report.get("errors", [])),
+                f"Expected missing evidence error, got: {report.get('errors')}")
         finally:
             shutil.rmtree(tmpdir, ignore_errors=True)
 
@@ -480,21 +670,21 @@ class TestArchiveSecurity(unittest.TestCase):
         """A zip with excessive compression ratio must be rejected."""
         import io
         buffer = io.BytesIO()
-        with zipfile.ZipFile(buffer, "w") as zf:
-            # Highly compressible data creates high ratio
-            zi = zipfile.ZipInfo(filename="compressible.txt", date_time=(1980, 1, 1, 0, 0, 0))
-            zf.writestr(zi, b"A" * 1000000)  # 1 MB of repetitive data
+        # Use ZIP_DEFLATED with highly compressible data to create a
+        # compression ratio > 100
+        buffer = io.BytesIO()
+        with zipfile.ZipFile(buffer, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+            zf.writestr("compressible.txt", b"A" * 1000000,
+                        compress_type=zipfile.ZIP_DEFLATED)
         archive = buffer.getvalue()
-        # The compressed size should be very small, creating high ratio
         with zipfile.ZipFile(io.BytesIO(archive)) as zf:
             info = zf.getinfo("compressible.txt")
-            if info.file_size / max(info.compress_size, 1) > 100:
-                # If ratio is already >100, our extraction should reject it
-                with self.assertRaises(ValueError):
-                    capsule_mod.extract_capsule_archive(archive)
-            else:
-                # Data not compressible enough in this environment; skip
-                self.skipTest("Compression ratio not high enough in this environment")
+            ratio = info.file_size / max(info.compress_size, 1)
+            self.assertGreater(ratio, 100,
+                               f"Expected compression ratio >100, got {ratio}")
+        # Extraction must reject the archive
+        with self.assertRaises(ValueError):
+            capsule_mod.extract_capsule_archive(archive)
 
 
 class TestOversizedEntries(unittest.TestCase):
