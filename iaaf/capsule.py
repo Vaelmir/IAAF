@@ -159,11 +159,8 @@ def _valid_evidence_object(evidence_id: Any, evidence_obj: Any) -> bool:
         return False
     required_fields = _EVIDENCE_FIELDS.get(evidence_obj.get("schema"))
     if required_fields is None:
-        print(f"DEBUG: evidence {evidence_id} has unknown schema: {evidence_obj.get('schema')}")
         return False
     if any(field not in evidence_obj for field in required_fields):
-        missing = [f for f in required_fields if f not in evidence_obj]
-        print(f"DEBUG: evidence {evidence_id} missing fields: {missing}")
         return False
     if evidence_obj.get("schema") == "iaaf.artifact.v1":
         return _validate_artifact_manifest(evidence_obj)
@@ -415,19 +412,31 @@ class EvidenceReference:
             if not all(_f in d for _f in ("claim_id", "evidence_id", "evidence_type",
                                           "supports", "sufficiency", "recorded_at")):
                 return None
+            claim_id = d.get("claim_id")
+            evidence_id = d.get("evidence_id")
+            evidence_type = d.get("evidence_type")
             supports = d.get("supports")
+            sufficiency = d.get("sufficiency")
+            recorded_at = d.get("recorded_at")
+            if not isinstance(claim_id, str) or not claim_id:
+                return None
+            if not isinstance(evidence_id, str) or not evidence_id:
+                return None
+            if not isinstance(evidence_type, str) or not evidence_type:
+                return None
             if not isinstance(supports, bool):
                 return None
-            sufficiency = d.get("sufficiency")
             if sufficiency not in ("sufficient", "partial", "insufficient"):
                 return None
+            if not isinstance(recorded_at, str) or not recorded_at:
+                return None
             return cls(
-                claim_id=d.get("claim_id"),
-                evidence_id=d.get("evidence_id"),
-                evidence_type=d.get("evidence_type"),
+                claim_id=claim_id,
+                evidence_id=evidence_id,
+                evidence_type=evidence_type,
                 supports=supports,
                 sufficiency=sufficiency,
-                recorded_at=d.get("recorded_at", ""),
+                recorded_at=recorded_at,
             )
         except Exception:
             return None

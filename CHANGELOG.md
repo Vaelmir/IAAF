@@ -224,6 +224,45 @@ Host-side tests: 203 pass (148 original + 55 capsule tests).
 Sandbox-backed tests not rerun during release hardening (require provisioned
 Windows runner).
 
+## v0.1.8-alpha (released)
+
+### Fixed
+- **Critical: Evidence object validation.** Every evidence object in a capsule
+  must be a properly structured dictionary with a valid schema
+  (`iaaf.execution.v1`, `iaaf.source.v1`, `iaaf.evaluator.v1`,
+  `iaaf.artifact.v1`) and all required fields. Non-dict values, missing
+  schemas, missing required fields are rejected with `BLOCKED`.
+- **Critical: Artifact manifest validation.** Manifests must be dicts with a
+  valid `artifacts` dict; each artifact entry must have a valid SHA-256 hash,
+  nonnegative integer size, valid role, and nonempty name. Malformed manifests
+  cause `BLOCKED`.
+- **Critical: EvidenceReference strict boolean.** The `supports` field must be
+  an actual boolean (`true`/`false`), not coerced from strings (`"true"`/`"false"`) or integers (`1`/`0`).
+- **P1: Canonical timestamp parsing.** Replaced `datetime.fromisoformat()` with a strict RFC3339-compatible parser. All protocol timestamps are validated:
+  - `capsule.sealed_at`
+  - `charter.sealed_at` / `charter.issued_at` / `charter.created_at`
+  - `grant.issued_at` / `grant.created_at` / `grant.expires_at` (`null` accepted)
+  - `claim.created_at`
+  - `evidence_reference.recorded_at`
+  - `assurance_verdict.determined_at`
+  - `artifact_manifest.sealed_at`
+  Null, non-string, empty, impossible calendar values (month 99, day 30 in February, hour 99, etc.), missing timezones, non-`T` separators (space instead of `T`), invalid offsets, and malformed fractional seconds all produce `BLOCKED` with explicit validation error.
+- **Test hardening.** 57 capsule tests (up from 55), including adversarial
+  tests for evidence schema validation, timestamp parsing, malformed inputs,
+  and cross-experiment binding.
+
+### Changed
+- `iaaf/capsule.py` — evidence object validation, artifact manifest validation,
+  strict EvidenceReference boolean parsing, canonical RFC3339 timestamp parsing,
+  malformed-input resilience throughout
+- `tests/test_capsule.py` — 57 tests (up from 55), including evidence schema,
+  timestamp, and malformed-input regression tests
+
+### Testing note
+Host-side tests: 205 pass (148 original + 57 capsule tests).
+Sandbox-backed tests not rerun during release hardening (require provisioned
+Windows runner).
+
 ## v0.1.7-alpha (released)
 
 ### Fixed
