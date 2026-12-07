@@ -72,18 +72,32 @@ class Exchange:
             return True
         return bool(getattr(st, "st_reparse_tag", 0))
 
-    def read_outputs(self, expected: set[str]) -> dict[str, bytes]:
-        """Read and validate all files from the output directory.
+    def read_outputs(
+        self,
+        expected: set[str],
+        diagnostics: set[str] | None = None,
+    ) -> dict[str, bytes]:
+        """Read and validate output files, separating experiment artifacts from diagnostics.
+
+        Declared experiment artifacts (in `expected`) are strictly validated and returned.
+        Diagnostic/protocol sidecars (in `diagnostics`, e.g. stdout.txt, stderr.txt,
+        error.txt) are validated for safety but excluded from the returned artifacts dict.
+        Any file in neither set is rejected as unexpected.
 
         Args:
-            expected: Set of expected output filenames.
+            expected: Set of expected experiment artifact filenames.
+            diagnostics: Optional set of allowed diagnostic filenames. Defaults to
+                {"stdout.txt", "stderr.txt", "error.txt"}.
 
         Returns:
-            Dict mapping filename to file contents.
+            Dict mapping experiment artifact filename to file contents.
 
         Raises:
             ExchangeError: If validation fails.
         """
+        if diagnostics is None:
+            diagnostics = {"stdout.txt", "stderr.txt", "error.txt"}
+        allowed = expected | diagnostics
         if not self.output_dir.exists():
             raise ExchangeError("exchange missing")
         entries = list(self.output_dir.iterdir())
@@ -97,11 +111,15 @@ class Exchange:
                 raise ExchangeError(f"reparse_point: {p.name}")
             if not SAFE_NAME.match(p.name):
                 raise ExchangeError(f"bad name: {p.name}")
-            if p.name not in expected:
+            if p.name not in allowed:
                 raise ExchangeError(f"unexpected_file: {p.name}")
             if p.stat().st_size > self.max_file_bytes:
                 raise ExchangeError(f"too_large: {p.name}")
-            out[p.name] = p.read_bytes()
+            if p.name in expected:
+                out[p.name] = p.read_bytes()
+        missing = expected - set(out.keys())
+        if missing:
+            raise ExchangeError(f"missing_output: {sorted(missing)}")
         return out
 
     def verify_hashes(self, expected_hashes: dict[str, str]) -> None:

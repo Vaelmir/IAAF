@@ -78,6 +78,16 @@ class VmLauncher:
         """
         ex = Exchange(self.exchange_root, round_id)
 
+        # Clean output directory of any stale artifacts from a previous round
+        # with the same round_id, so launch() waits only for this guest's outputs.
+        import shutil
+        if ex.output_dir.exists():
+            for child in ex.output_dir.iterdir():
+                if child.is_file():
+                    child.unlink()
+                elif child.is_dir():
+                    shutil.rmtree(child)
+
         # Write candidate input files to input_dir (read-only in guest)
         for name, data in candidate_input.items():
             ex.write_input(name, data)
@@ -144,8 +154,17 @@ class VmLauncher:
             # Launch Windows Sandbox
             launch(wsb_path, timeout_s=self.timeout_s, expected_outputs=expected_outputs, output_dir=ex.output_dir)
 
-            # Read and validate outputs
+            # Read and validate outputs. Diagnostics (stdout/stderr/error) are
+            # separated from declared experiment artifacts.
             artifacts = ex.read_outputs(expected_outputs)
+
+            # Capture diagnostic sidecars into the result for host-side inspection.
+            stdout_path = ex.output_dir / "stdout.txt"
+            stderr_path = ex.output_dir / "stderr.txt"
+            error_path = ex.output_dir / "error.txt"
+            stdout = stdout_path.read_bytes().decode("utf-8", errors="replace") if stdout_path.exists() else ""
+            stderr = stderr_path.read_bytes().decode("utf-8", errors="replace") if stderr_path.exists() else ""
+            error = error_path.read_bytes().decode("utf-8", errors="replace") if error_path.exists() else ""
 
             # Parse metrics from output if present
             metrics = self._parse_metrics(artifacts)
@@ -153,11 +172,12 @@ class VmLauncher:
             return LauncherResult(
                 round_id=round_id,
                 returncode=0,
-                stdout="",
-                stderr="",
+                stdout=stdout,
+                stderr=stderr,
                 artifacts=artifacts,
                 metrics=metrics,
                 success=True,
+                error=error or None,
             )
 
         except SandboxUnavailable:
@@ -204,8 +224,10 @@ class VmLauncher:
 
     def _build_launcher_script(self, entry_point: str, expected_outputs: set[str], round_id: str) -> str:
         """Build the launcher script that runs inside the sandbox."""
-        # Convert expected_outputs to a list for the template
-        expected_list = sorted([o for o in expected_outputs if o != "error.txt"])
+        # Convert expected_outputs to a list for the template, excluding
+        # diagnostic sidecars which are always allowed and handled separately.
+        diagnostic_files = {"stdout.txt", "stderr.txt", "error.txt"}
+        expected_list = sorted([o for o in expected_outputs if o not in diagnostic_files])
         return f'''"""Sandbox launcher - runs inside Windows Sandbox guest."""
 import sys
 import os
@@ -314,7 +336,7 @@ def run_in_sandbox(
     if round_id is None:
         round_id = uuid.uuid4().hex[:12]
     if expected_outputs is None:
-        expected_outputs = {"result.json", "stdout.txt", "stderr.txt"}
+        expected_outputs = {"result.json"}
 
     launcher = VmLauncher(timeout_s=timeout_s, memory_mb=memory_mb)
 

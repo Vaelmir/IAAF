@@ -184,22 +184,77 @@ def launch(wsb_path: Path, timeout_s: int = 300, expected_outputs: set[str] | No
         pass  # launcher might still be running, that's OK
     
     # For sandboxes WITH LogonCommand: the VM runs the command and exits when done.
-    # We can't easily track the specific vmwp.exe instance from host.
-    # Instead, we rely on the LogonCommand completing its work and writing output
-    # to the mapped output directory. We wait for the timeout or until we see output.
+    # We wait for the expected outputs to appear AND be stable (same size across
+    # two consecutive polls) so we know they are flushed and closed before reading.
+    # Once stable, we close the sandbox window so the VM shuts down and no
+    # stale instance blocks subsequent launches.
     start_time = time.time()
+    last_sizes: dict[str, int] = {}
+    stable_count: dict[str, int] = {}
     while time.time() - start_time < timeout_s:
-        # Check if expected outputs exist
+        # Check if expected outputs exist and are stable
         if expected_outputs and output_dir and output_dir.exists():
-            files = list(output_dir.iterdir())
-            if len(files) >= len(expected_outputs):
-                # Check if all expected outputs are present
-                found = {f.name for f in files}
-                if expected_outputs.issubset(found):
+            found = {f.name: f.stat().st_size for f in output_dir.iterdir() if f.is_file()}
+            all_present = expected_outputs.issubset(found.keys())
+            if all_present:
+                all_stable = True
+                for name in expected_outputs:
+                    size = found[name]
+                    if last_sizes.get(name) != size:
+                        last_sizes[name] = size
+                        stable_count[name] = 0
+                    else:
+                        stable_count[name] = stable_count.get(name, 0) + 1
+                    if stable_count[name] < 2:
+                        all_stable = False
+                if all_stable:
+                    _close_sandbox_window()
                     return 0
         time.sleep(1)
-    
+    _close_sandbox_window()
     return 0
+
+
+def _close_sandbox_window() -> None:
+    """Gracefully close the Windows Sandbox window so the VM shuts down.
+
+    Sends WM_CLOSE via PowerShell CloseMainWindow and waits for the process
+    to exit. This prevents stale sandbox instances from blocking subsequent
+    launches ("Only one running instance of Windows Sandbox is allowed").
+    """
+    import subprocess
+    try:
+        out = subprocess.run(
+            ["tasklist", "/FI", "IMAGENAME eq WindowsSandboxRemoteSession.exe", "/FO", "CSV"],
+            capture_output=True, text=True, check=False,
+        )
+        if "WindowsSandboxRemoteSession.exe" not in out.stdout:
+            return
+    except Exception:
+        return
+
+    try:
+        subprocess.run(
+            ["powershell", "-Command",
+             "Get-Process -Name 'WindowsSandboxRemoteSession' | ForEach-Object { $_.CloseMainWindow() }"],
+            capture_output=True, text=True, check=False,
+        )
+    except Exception:
+        pass
+
+    # Wait for the sandbox process to exit (bounded)
+    start = time.time()
+    while time.time() - start < 30:
+        try:
+            out = subprocess.run(
+                ["tasklist", "/FI", "IMAGENAME eq WindowsSandboxRemoteSession.exe", "/FO", "CSV"],
+                capture_output=True, text=True, check=False,
+            )
+            if "WindowsSandboxRemoteSession.exe" not in out.stdout:
+                return
+        except Exception:
+            pass
+        time.sleep(2)
 
 
 def validate_wsb_file(wsb_path: Path) -> bool:
