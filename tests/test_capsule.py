@@ -1466,6 +1466,89 @@ class TestEvidenceSchema(unittest.TestCase):
         finally:
             shutil.rmtree(tmpdir, ignore_errors=True)
 
+    def test_evidence_type_schema_mismatch(self):
+        """Evidence reference type must match the referenced object's schema."""
+        tmpdir = tempfile.mkdtemp()
+        try:
+            capsule = _make_capsule_dict()
+            source_obj = {
+                "schema": "iaaf.source.v1",
+                "experiment_id": capsule.experiment_id,
+                "base_commit": "sha256:demo",
+                "experiment_commit": "sha256:demo",
+                "diff_hash": "sha256:demo",
+                "modified_files": [],
+                "protected_files_untouched": True,
+                "target_content_hash": "sha256:placeholder",
+                "evaluator_content_hash": "sha256:placeholder",
+                "recorded_at": "2026-12-07T10:00:00.000Z",
+            }
+            evidence_id = capsule_mod._sha256_bytes(
+                capsule_mod._canonical_json(source_obj))
+            capsule.evidence_objects[evidence_id] = source_obj
+            capsule.evidence_references.append(capsule_mod.EvidenceReference(
+                claim_id="claim-001",
+                evidence_id=evidence_id,
+                evidence_type="execution_identity",  # WRONG: should be source_provenance
+                supports=True,
+                sufficiency="sufficient",
+                recorded_at="2026-12-07T10:00:00.000Z",
+            ))
+            _sign_capsule(capsule, _demo_seed(), "demo-key-001")
+            archive = _archive_to_bytes(capsule, {"demo-key-001": capsule.signature})
+
+            policy_path = _write_trust_policy(tmpdir, _make_trust_policy())
+            extracted, ev, art, sigs = capsule_mod.extract_capsule_archive(archive)
+            trust_policy = capsule_mod.load_trust_policy(policy_path)
+            report = capsule_mod.verify_capsule_integrity(
+                extracted, ev, art, trust_policy)
+            self.assertNotEqual(report["overall_status"], "VERIFIED")
+            self.assertFalse(report["evidence_valid"])
+            self.assertIn("type", str(report.get("errors", [])).lower())
+        finally:
+            shutil.rmtree(tmpdir, ignore_errors=True)
+
+    def test_evidence_unknown_type_rejected(self):
+        """Evidence reference with unknown type must be rejected."""
+        tmpdir = tempfile.mkdtemp()
+        try:
+            capsule = _make_capsule_dict()
+            source_obj = {
+                "schema": "iaaf.source.v1",
+                "experiment_id": capsule.experiment_id,
+                "base_commit": "sha256:demo",
+                "experiment_commit": "sha256:demo",
+                "diff_hash": "sha256:demo",
+                "modified_files": [],
+                "protected_files_untouched": True,
+                "target_content_hash": "sha256:placeholder",
+                "evaluator_content_hash": "sha256:placeholder",
+                "recorded_at": "2026-12-07T10:00:00.000Z",
+            }
+            evidence_id = capsule_mod._sha256_bytes(
+                capsule_mod._canonical_json(source_obj))
+            capsule.evidence_objects[evidence_id] = source_obj
+            capsule.evidence_references.append(capsule_mod.EvidenceReference(
+                claim_id="claim-001",
+                evidence_id=evidence_id,
+                evidence_type="nonexistent_type",  # unknown type
+                supports=True,
+                sufficiency="sufficient",
+                recorded_at="2026-12-07T10:00:00.000Z",
+            ))
+            _sign_capsule(capsule, _demo_seed(), "demo-key-001")
+            archive = _archive_to_bytes(capsule, {"demo-key-001": capsule.signature})
+
+            policy_path = _write_trust_policy(tmpdir, _make_trust_policy())
+            extracted, ev, art, sigs = capsule_mod.extract_capsule_archive(archive)
+            trust_policy = capsule_mod.load_trust_policy(policy_path)
+            report = capsule_mod.verify_capsule_integrity(
+                extracted, ev, art, trust_policy)
+            self.assertNotEqual(report["overall_status"], "VERIFIED")
+            self.assertFalse(report["evidence_valid"])
+        finally:
+            shutil.rmtree(tmpdir, ignore_errors=True)
+
 
 class TestArtifactManifestSchema(unittest.TestCase):
     """Artifact manifest entries must be properly structured."""

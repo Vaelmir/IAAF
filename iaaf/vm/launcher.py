@@ -261,9 +261,10 @@ class VmLauncher:
 
             execution_id = completion.get("execution_id", "")
 
-            # Read and validate outputs. Diagnostics (stdout/stderr/error/completion)
-            # are separated from declared experiment artifacts.
-            artifacts = ex.read_outputs(expected_outputs)
+            # Read artifacts (excluding diagnostics).
+            diagnostic_files = {"stdout.txt", "stderr.txt", "error.txt", "completion.json"}
+            experiment_outputs = expected_outputs - diagnostic_files
+            artifacts = ex.read_outputs(experiment_outputs)
 
             # Capture diagnostic sidecars into the result for host-side inspection.
             stdout_path = ex.output_dir / "stdout.txt"

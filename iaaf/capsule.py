@@ -1003,6 +1003,7 @@ def verify_capsule_integrity(capsule: Capsule, evidence_files: dict[str, bytes],
             report["errors"].append(
                 f"evidence {evidence_id} malformed")
             report["evidence_valid"] = False
+            all_evidence_valid = False
             continue
         evidence_bytes = _canonical_json(evidence_obj)
         actual_id = _sha256_bytes(evidence_bytes)
@@ -1010,7 +1011,32 @@ def verify_capsule_integrity(capsule: Capsule, evidence_files: dict[str, bytes],
             report["errors"].append(
                 f"evidence hash mismatch: expected {evidence_id}, got {actual_id}")
             all_evidence_valid = False
-
+            report["evidence_valid"] = False
+        # Validate timestamps within evidence objects
+        if isinstance(evidence_obj, dict):
+            schema = evidence_obj.get("schema")
+            if schema == "iaaf.execution.v1":
+                _validate_timestamp(
+                    evidence_obj.get("issued_at"),
+                    f"evidence {evidence_id} (execution_identity).issued_at",
+                    required=True)
+            elif schema == "iaaf.source.v1":
+                _validate_timestamp(
+                    evidence_obj.get("recorded_at"),
+                    f"evidence {evidence_id} (source_provenance).recorded_at",
+                    required=False)
+            elif schema == "iaaf.evaluator.v1":
+                _validate_timestamp(
+                    evidence_obj.get("timestamp_utc"),
+                    f"evidence {evidence_id} (evaluator_attestation).timestamp_utc",
+                    required=False)
+            elif schema == "iaaf.artifact.v1":
+                _validate_timestamp(
+                    evidence_obj.get("sealed_at"),
+                    f"evidence {evidence_id} (artifact_manifest).sealed_at",
+                    required=False)
+    if not all_evidence_valid:
+        report["evidence_valid"] = False
     # 4. Cross-experiment evidence binding checks
     # The artifact manifest's experiment_id must match the capsule's.
     # Reject missing, null, empty, or mismatched experiment IDs.
@@ -1048,6 +1074,11 @@ def verify_capsule_integrity(capsule: Capsule, evidence_files: dict[str, bytes],
                 f"evidence reference {ref.evidence_id} not found in capsule")
             report["evidence_valid"] = False
             continue
+        if not isinstance(ref_evidence, dict):
+            report["errors"].append(
+                f"evidence {ref.evidence_id} is not an object")
+            report["evidence_valid"] = False
+            continue
         ref_exp = ref_evidence.get("experiment_id")
         if not isinstance(ref_exp, str) or not ref_exp:
             report["errors"].append(
@@ -1057,6 +1088,19 @@ def verify_capsule_integrity(capsule: Capsule, evidence_files: dict[str, bytes],
             report["errors"].append(
                 f"evidence {ref.evidence_id} experiment_id {ref_exp} does not match "
                 f"capsule experiment_id {capsule.experiment_id}")
+            report["evidence_valid"] = False
+        # Evidence type must match the referenced object's schema
+        ref_type = ref.evidence_type
+        ref_schema = ref_evidence.get("schema")
+        expected_schema = _EVIDENCE_SCHEMA_BY_TYPE.get(ref_type)
+        if expected_schema is None:
+            report["errors"].append(
+                f"evidence {ref.evidence_id} has unknown type: {ref_type}")
+            report["evidence_valid"] = False
+        elif ref_schema is not None and ref_schema != expected_schema:
+            report["errors"].append(
+                f"evidence {ref.evidence_id} type {ref_type} does not match "
+                f"schema {ref_evidence.get('schema')}")
             report["evidence_valid"] = False
 
     # Unexpected artifact files (present on disk but not declared in manifest)

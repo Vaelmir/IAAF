@@ -81,13 +81,13 @@ class Exchange:
 
         Declared experiment artifacts (in `expected`) are strictly validated and returned.
         Diagnostic/protocol sidecars (in `diagnostics`, e.g. stdout.txt, stderr.txt,
-        error.txt) are validated for safety but excluded from the returned artifacts dict.
-        Any file in neither set is rejected as unexpected.
+        error.txt, completion.json) are validated for safety but excluded from the
+        returned artifacts dict. Any file in neither set is rejected as unexpected.
 
         Args:
             expected: Set of expected experiment artifact filenames.
             diagnostics: Optional set of allowed diagnostic filenames. Defaults to
-                {"stdout.txt", "stderr.txt", "error.txt"}.
+                {"stdout.txt", "stderr.txt", "error.txt", "completion.json"}.
 
         Returns:
             Dict mapping experiment artifact filename to file contents.
