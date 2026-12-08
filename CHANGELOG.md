@@ -26,7 +26,7 @@
 - `tests/test_capsule.py` — 87 tests (up from 57), including timestamp edge cases, hardened parsing, evidence type/schema binding.
 
 ### Testing note
-Host-side tests: 221 pass (134 non-capsule + 87 capsule tests).
+Host-side tests: 240 pass (matching the CI host-side test command in `.github/workflows/ci.yml`).
 Sandbox-backed tests not rerun during release hardening (require provisioned Windows runner).
 
 ## v0.1.0-alpha (released)

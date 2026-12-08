@@ -204,6 +204,15 @@ class TestSandboxLifecycle(unittest.TestCase):
         self.output_dir = Path(self.tmpdir) / "output"
         self.output_dir.mkdir()
         self.wsb_path = Path(self.tmpdir) / "test.wsb"
+        self.exchange_root = Path(self.tmpdir) / "exchange"
+        self.exchange_root.mkdir()
+        self.runtime_source = Path(self.tmpdir) / "runtime"
+        self.runtime_source.mkdir()
+
+    def tearDown(self):
+        import shutil
+
+        shutil.rmtree(self.tmpdir, ignore_errors=True)
 
     def _stable_output_files(self, filenames):
         """Create files with stable content in the output dir."""
@@ -313,28 +322,27 @@ class TestSandboxLifecycle(unittest.TestCase):
         self, mock_close, mock_sleep, mock_available
     ):
         """VmLauncher.execute() converts SandboxLifecycleError into failed result."""
-        tmp_round = tempfile.mkdtemp()
-        try:
-            launcher = VmLauncher(timeout_s=1, memory_mb=256)
+        launcher = VmLauncher(
+            exchange_root=self.exchange_root,
+            runtime_source=self.runtime_source,
+            timeout_s=1,
+            memory_mb=256,
+        )
 
-            # Mock launch to raise SandboxLifecycleError
-            with patch(
-                "iaaf.vm.launcher.launch", side_effect=SandboxLifecycleError("boom")
-            ):
-                result = launcher.execute(
-                    round_id="test-round",
-                    candidate_input={"candidate_main.py": b"print(1)"},
-                    expected_outputs={"result.json"},
-                )
+        # Mock launch to raise SandboxLifecycleError
+        with patch(
+            "iaaf.vm.launcher.launch", side_effect=SandboxLifecycleError("boom")
+        ):
+            result = launcher.execute(
+                round_id="test-round",
+                candidate_input={"candidate_main.py": b"print(1)"},
+                expected_outputs={"result.json"},
+            )
 
-            self.assertIsInstance(result, LauncherResult)
-            self.assertFalse(result.success)
-            self.assertEqual(result.returncode, -1)
-            self.assertIn("sandbox_lifecycle", result.error.lower())
-        finally:
-            import shutil
-
-            shutil.rmtree(tmp_round, ignore_errors=True)
+        self.assertIsInstance(result, LauncherResult)
+        self.assertFalse(result.success)
+        self.assertEqual(result.returncode, -1)
+        self.assertIn("sandbox_lifecycle", result.error.lower())
 
 
 if __name__ == "__main__":
