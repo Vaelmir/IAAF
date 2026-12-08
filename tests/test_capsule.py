@@ -766,19 +766,15 @@ class TestTamperDetection(unittest.TestCase):
             capsule = _make_capsule_dict()
             capsule.sealed_at = None
             _sign_capsule(capsule, _demo_seed(), "demo-key-001")
-            archive = _archive_to_bytes(capsule,
-                                        {"demo-key-001": capsule.signature})
-
             policy_path = _write_trust_policy(tmpdir, _make_trust_policy())
-            extracted, ev, art, sigs = capsule_mod.extract_capsule_archive(archive)
             trust_policy = capsule_mod.load_trust_policy(policy_path)
             report = capsule_mod.verify_capsule_integrity(
-                extracted, ev, art, trust_policy)
+                capsule, {}, {}, trust_policy)
             self.assertEqual(report["overall_status"], "BLOCKED")
             self.assertTrue(
-                any("capsule.sealed_at" in e.lower()
+                any("sealed_at" in e.lower()
                     for e in report.get("errors", [])),
-                f"Expected capsule.sealed_at error, got: {report.get('errors')}")
+                f"Expected sealed_at error, got: {report.get('errors')}")
         finally:
             shutil.rmtree(tmpdir, ignore_errors=True)
 
@@ -1197,6 +1193,134 @@ class TestMalformedTimestamps(unittest.TestCase):
         finally:
             shutil.rmtree(tmpdir, ignore_errors=True)
 
+    def test_feb_29_non_leap_year_rejected(self):
+        """February 29 in a non-leap year must fail verification."""
+        tmpdir = tempfile.mkdtemp()
+        try:
+            capsule = _make_capsule_dict()
+            capsule.sealed_at = "2025-02-29T10:00:00.000Z"
+            _sign_capsule(capsule, _demo_seed(), "demo-key-001")
+            archive = _archive_to_bytes(capsule, {"demo-key-001": capsule.signature})
+            policy_path = _write_trust_policy(tmpdir, _make_trust_policy())
+            extracted, ev, art, sigs = capsule_mod.extract_capsule_archive(archive)
+            trust_policy = capsule_mod.load_trust_policy(policy_path)
+            report = capsule_mod.verify_capsule_integrity(extracted, ev, art, trust_policy)
+            self.assertEqual(report["overall_status"], "BLOCKED")
+        finally:
+            shutil.rmtree(tmpdir, ignore_errors=True)
+
+    def test_feb_29_leap_year_passes(self):
+        """February 29 in a leap year must pass verification."""
+        tmpdir = tempfile.mkdtemp()
+        try:
+            capsule = _make_capsule_dict()
+            capsule.sealed_at = "2024-02-29T10:00:00.000Z"
+            _sign_capsule(capsule, _demo_seed(), "demo-key-001")
+            archive = _archive_to_bytes(capsule, {"demo-key-001": capsule.signature})
+            policy_path = _write_trust_policy(tmpdir, _make_trust_policy())
+            extracted, ev, art, sigs = capsule_mod.extract_capsule_archive(archive)
+            trust_policy = capsule_mod.load_trust_policy(policy_path)
+            report = capsule_mod.verify_capsule_integrity(extracted, ev, art, trust_policy)
+            self.assertNotIn("timestamp", str(report.get("errors", [])).lower())
+        finally:
+            shutil.rmtree(tmpdir, ignore_errors=True)
+
+    def test_offset_hour_99_rejected(self):
+        """Timezone offset hour 99 must fail verification."""
+        tmpdir = tempfile.mkdtemp()
+        try:
+            capsule = _make_capsule_dict()
+            capsule.sealed_at = "2026-12-07T10:00:00.000+99:00"
+            _sign_capsule(capsule, _demo_seed(), "demo-key-001")
+            archive = _archive_to_bytes(capsule, {"demo-key-001": capsule.signature})
+            policy_path = _write_trust_policy(tmpdir, _make_trust_policy())
+            extracted, ev, art, sigs = capsule_mod.extract_capsule_archive(archive)
+            trust_policy = capsule_mod.load_trust_policy(policy_path)
+            report = capsule_mod.verify_capsule_integrity(extracted, ev, art, trust_policy)
+            self.assertEqual(report["overall_status"], "BLOCKED")
+        finally:
+            shutil.rmtree(tmpdir, ignore_errors=True)
+
+    def test_offset_minute_99_rejected(self):
+        """Timezone offset minute 99 must fail verification."""
+        tmpdir = tempfile.mkdtemp()
+        try:
+            capsule = _make_capsule_dict()
+            capsule.sealed_at = "2026-12-07T10:00:00.000+05:99"
+            _sign_capsule(capsule, _demo_seed(), "demo-key-001")
+            archive = _archive_to_bytes(capsule, {"demo-key-001": capsule.signature})
+            policy_path = _write_trust_policy(tmpdir, _make_trust_policy())
+            extracted, ev, art, sigs = capsule_mod.extract_capsule_archive(archive)
+            trust_policy = capsule_mod.load_trust_policy(policy_path)
+            report = capsule_mod.verify_capsule_integrity(extracted, ev, art, trust_policy)
+            self.assertEqual(report["overall_status"], "BLOCKED")
+        finally:
+            shutil.rmtree(tmpdir, ignore_errors=True)
+
+    def test_max_fractional_precision_passes(self):
+        """Maximum fractional precision (6 digits) must pass verification."""
+        tmpdir = tempfile.mkdtemp()
+        try:
+            capsule = _make_capsule_dict()
+            capsule.sealed_at = "2026-12-07T10:00:00.123456Z"
+            _sign_capsule(capsule, _demo_seed(), "demo-key-001")
+            archive = _archive_to_bytes(capsule, {"demo-key-001": capsule.signature})
+            policy_path = _write_trust_policy(tmpdir, _make_trust_policy())
+            extracted, ev, art, sigs = capsule_mod.extract_capsule_archive(archive)
+            trust_policy = capsule_mod.load_trust_policy(policy_path)
+            report = capsule_mod.verify_capsule_integrity(extracted, ev, art, trust_policy)
+            self.assertNotIn("timestamp", str(report.get("errors", [])).lower())
+        finally:
+            shutil.rmtree(tmpdir, ignore_errors=True)
+
+    def test_min_fractional_precision_passes(self):
+        """Minimum fractional precision (1 digit) must pass verification."""
+        tmpdir = tempfile.mkdtemp()
+        try:
+            capsule = _make_capsule_dict()
+            capsule.sealed_at = "2026-12-07T10:00:00.1Z"
+            _sign_capsule(capsule, _demo_seed(), "demo-key-001")
+            archive = _archive_to_bytes(capsule, {"demo-key-001": capsule.signature})
+            policy_path = _write_trust_policy(tmpdir, _make_trust_policy())
+            extracted, ev, art, sigs = capsule_mod.extract_capsule_archive(archive)
+            trust_policy = capsule_mod.load_trust_policy(policy_path)
+            report = capsule_mod.verify_capsule_integrity(extracted, ev, art, trust_policy)
+            self.assertNotIn("timestamp", str(report.get("errors", [])).lower())
+        finally:
+            shutil.rmtree(tmpdir, ignore_errors=True)
+
+    def test_timezone_boundary_plus_23_59_passes(self):
+        """Timezone boundary +23:59 must pass verification."""
+        tmpdir = tempfile.mkdtemp()
+        try:
+            capsule = _make_capsule_dict()
+            capsule.sealed_at = "2026-12-07T10:00:00.000+23:59"
+            _sign_capsule(capsule, _demo_seed(), "demo-key-001")
+            archive = _archive_to_bytes(capsule, {"demo-key-001": capsule.signature})
+            policy_path = _write_trust_policy(tmpdir, _make_trust_policy())
+            extracted, ev, art, sigs = capsule_mod.extract_capsule_archive(archive)
+            trust_policy = capsule_mod.load_trust_policy(policy_path)
+            report = capsule_mod.verify_capsule_integrity(extracted, ev, art, trust_policy)
+            self.assertNotIn("timestamp", str(report.get("errors", [])).lower())
+        finally:
+            shutil.rmtree(tmpdir, ignore_errors=True)
+
+    def test_timezone_boundary_minus_12_00_passes(self):
+        """Timezone boundary -12:00 must pass verification."""
+        tmpdir = tempfile.mkdtemp()
+        try:
+            capsule = _make_capsule_dict()
+            capsule.sealed_at = "2026-12-07T10:00:00.000-12:00"
+            _sign_capsule(capsule, _demo_seed(), "demo-key-001")
+            archive = _archive_to_bytes(capsule, {"demo-key-001": capsule.signature})
+            policy_path = _write_trust_policy(tmpdir, _make_trust_policy())
+            extracted, ev, art, sigs = capsule_mod.extract_capsule_archive(archive)
+            trust_policy = capsule_mod.load_trust_policy(policy_path)
+            report = capsule_mod.verify_capsule_integrity(extracted, ev, art, trust_policy)
+            self.assertNotIn("timestamp", str(report.get("errors", [])).lower())
+        finally:
+            shutil.rmtree(tmpdir, ignore_errors=True)
+
 
 class TestWrongSignerRoles(unittest.TestCase):
     """Wrong signer roles must be detected and rejected."""
@@ -1303,6 +1427,63 @@ class TestWrongSignerRoles(unittest.TestCase):
             self.assertEqual(report["dimensions"]["evaluator_independence"]["status"], "UNKNOWN")
         finally:
             shutil.rmtree(tmpdir, ignore_errors=True)
+
+
+class TestHardenedCapsuleParsing(unittest.TestCase):
+    """Top-level capsule scalar validation must reject invalid types."""
+
+    def test_list_valued_key_id_rejected(self):
+        """A list-valued key_id must be rejected by from_dict."""
+        capsule = _make_capsule_dict()
+        d = capsule.to_dict()
+        d["key_id"] = ["demo-key-001"]
+        result = capsule_mod.Capsule.from_dict(d)
+        self.assertIsNone(result)
+
+    def test_int_valued_key_id_rejected(self):
+        """An integer key_id must be rejected by from_dict."""
+        capsule = _make_capsule_dict()
+        d = capsule.to_dict()
+        d["key_id"] = 12345
+        result = capsule_mod.Capsule.from_dict(d)
+        self.assertIsNone(result)
+
+    def test_empty_key_id_rejected(self):
+        """An empty key_id must be rejected by from_dict."""
+        capsule = _make_capsule_dict()
+        d = capsule.to_dict()
+        d["key_id"] = ""
+        result = capsule_mod.Capsule.from_dict(d)
+        self.assertIsNone(result)
+
+    def test_null_sealed_at_rejected(self):
+        """A null sealed_at must be rejected by from_dict."""
+        capsule = _make_capsule_dict()
+        d = capsule.to_dict()
+        d["sealed_at"] = None
+        result = capsule_mod.Capsule.from_dict(d)
+        self.assertIsNone(result)
+
+    def test_non_string_schema_rejected(self):
+        """A non-string schema must be rejected by from_dict."""
+        capsule = _make_capsule_dict()
+        d = capsule.to_dict()
+        d["schema"] = 12345
+        result = capsule_mod.Capsule.from_dict(d)
+        self.assertIsNone(result)
+
+    def test_unhashable_key_id_public_key_for(self):
+        """TrustPolicy.public_key_for must not crash on unhashable key_id."""
+        policy = capsule_mod.TrustPolicy.from_dict(_make_trust_policy())
+        # A list is unhashable; .get() on a dict with a list key raises TypeError
+        result = policy.public_key_for(["demo-key-001"])
+        self.assertIsNone(result)
+
+    def test_empty_string_key_id_public_key_for(self):
+        """TrustPolicy.public_key_for must return None for empty key_id."""
+        policy = capsule_mod.TrustPolicy.from_dict(_make_trust_policy())
+        result = policy.public_key_for("")
+        self.assertIsNone(result)
 
 
 class TestMalformedTrustPolicies(unittest.TestCase):

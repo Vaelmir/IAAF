@@ -15,7 +15,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional
 
-from iaaf.vm.sandbox import SandboxConfig, SandboxUnavailable, launch, sandbox_available, validate_wsb_file
+from iaaf.vm.sandbox import SandboxConfig, SandboxLifecycleError, SandboxUnavailable, launch, sandbox_available, validate_wsb_file
 from iaaf.vm.exchange import Exchange, ExchangeError
 
 
@@ -291,6 +291,17 @@ class VmLauncher:
 
         except SandboxUnavailable:
             raise  # Fail-closed: propagate immediately
+        except SandboxLifecycleError as e:
+            return LauncherResult(
+                round_id=round_id,
+                returncode=-1,
+                stdout="",
+                stderr=str(e),
+                artifacts={},
+                metrics={},
+                success=False,
+                error=f"sandbox_lifecycle: {e}",
+            )
         except subprocess.TimeoutExpired as e:
             return LauncherResult(
                 round_id=round_id,

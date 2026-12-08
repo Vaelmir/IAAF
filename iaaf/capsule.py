@@ -99,14 +99,11 @@ _TIMESTAMP_RE = re.compile(
     r"(?P<zone>Z|[+-](?P<offset_hour>\d{2}):(?P<offset_minute>\d{2}))"
     r"$"
 )
-_TIMESTAMP_RE = re.compile(
-    r"^"
-    r"(?P<year>\d{4})-(?P<month>\d{2})-(?P<day>\d{2})T"
-    r"(?P<hour>\d{2}):(?P<minute>\d{2}):(?P<second>\d{2})"
-    r"(?:\.(?P<fraction>\d{1,6}))?"
-    r"(?P<zone>Z|[+-](?P<offset_hour>\d{2}):(?P<offset_minute>\d{2}))"
-    r"$"
-)
+
+
+def _is_leap_year(year: int) -> bool:
+    """Return True if year is a leap year in the Gregorian calendar."""
+    return (year % 4 == 0 and year % 100 != 0) or (year % 400 == 0)
 
 
 def _is_str_list(value: Any) -> bool:
@@ -240,6 +237,8 @@ class TrustPolicy:
         )
 
     def public_key_for(self, key_id: str) -> bytes | None:
+        if not isinstance(key_id, str) or not key_id:
+            return None
         k = self.keys.get(key_id)
         if k is None or not k.trusted:
             return None
@@ -334,6 +333,11 @@ class Claim:
                            "known_limitations", "created_at", "created_by"):
                 if _field not in d:
                     return None
+            # Validate scalar string fields are non-empty strings
+            for _field in ("claim_id", "experiment_id", "proposition", "scope",
+                           "verification_procedure", "created_at", "created_by"):
+                if not isinstance(d.get(_field), str) or not d.get(_field):
+                    return None
             if not (isinstance(d.get("required_evidence_types"), list)
                     and isinstance(d.get("required_assurance_levels"), dict)
                     and isinstance(d.get("falsification_conditions"), list)
@@ -381,6 +385,40 @@ class AssuranceVerdict:
             "determined_at": self.determined_at,
             "determined_by": self.determined_by,
         }
+
+    @classmethod
+    def from_dict(cls, d: dict):
+        """Build an AssuranceVerdict from a dict. Returns None on malformed input."""
+        try:
+            if not isinstance(d, dict):
+                return None
+            if not all(_f in d for _f in ("claim_id", "dimension", "status",
+                                           "evidence_references",
+                                           "verification_procedure",
+                                           "limitations", "trusted_keys",
+                                           "determined_at", "determined_by")):
+                return None
+            # Validate scalar string fields are non-empty strings
+            for _field in ("claim_id", "dimension", "status",
+                           "verification_procedure", "determined_at", "determined_by"):
+                if not isinstance(d.get(_field), str) or not d.get(_field):
+                    return None
+            if not (isinstance(d.get("evidence_references"), list)
+                    and isinstance(d.get("limitations"), list)
+                    and isinstance(d.get("trusted_keys"), list)):
+                return None
+            return cls(
+                claim_id=d.get("claim_id"), dimension=d.get("dimension"),
+                status=d.get("status"),
+                evidence_references=list(d.get("evidence_references")),
+                verification_procedure=d.get("verification_procedure"),
+                limitations=list(d.get("limitations")),
+                trusted_keys=list(d.get("trusted_keys")),
+                determined_at=d.get("determined_at"),
+                determined_by=d.get("determined_by"),
+            )
+        except Exception:
+            return None
 
 
 @dataclass
@@ -526,6 +564,11 @@ class Capsule:
                            "sealed_by", "charter", "grant", "signature", "key_id"):
                 if _field not in d:
                     return None
+            # Validate scalar fields are non-empty strings
+            for _field in ("schema", "capsule_id", "experiment_id", "sealed_at",
+                           "sealed_by", "signature", "key_id"):
+                if not isinstance(d.get(_field), str) or not d.get(_field):
+                    return None
             if not (isinstance(d.get("charter"), dict)
                     and isinstance(d.get("grant"), dict)
                     and isinstance(d.get("claims"), list)
@@ -541,28 +584,10 @@ class Capsule:
                 return None
             verdicts = []
             for v in d.get("assurance_verdicts", []):
-                if not isinstance(v, dict):
+                verdict = AssuranceVerdict.from_dict(v)
+                if verdict is None:
                     return None
-                if not all(_f in v for _f in ("claim_id", "dimension", "status",
-                                               "evidence_references",
-                                               "verification_procedure",
-                                               "limitations", "trusted_keys",
-                                               "determined_at", "determined_by")):
-                    return None
-                if not (isinstance(v.get("evidence_references"), list)
-                        and isinstance(v.get("limitations"), list)
-                        and isinstance(v.get("trusted_keys"), list)):
-                    return None
-                verdicts.append(AssuranceVerdict(
-                    claim_id=v.get("claim_id"), dimension=v.get("dimension"),
-                    status=v.get("status"),
-                    evidence_references=list(v.get("evidence_references")),
-                    verification_procedure=v.get("verification_procedure"),
-                    limitations=list(v.get("limitations")),
-                    trusted_keys=list(v.get("trusted_keys")),
-                    determined_at=v.get("determined_at"),
-                    determined_by=v.get("determined_by"),
-                ))
+                verdicts.append(verdict)
             return cls(
                 schema=d.get("schema"),
                 capsule_id=d.get("capsule_id"),
@@ -846,7 +871,10 @@ def verify_capsule_integrity(capsule: Capsule, evidence_files: dict[str, bytes],
                 f"malformed timestamp in {ts_name}: {ts_value!r}")
             report["overall_status"] = "BLOCKED"
             return False
-        if not (1 <= day <= 31):
+        # Month-specific day limits, including leap years
+        _days_in_month = (31, 29 if _is_leap_year(year) else 28, 31, 30,
+                          31, 30, 31, 31, 30, 31, 30, 31)
+        if not (1 <= day <= _days_in_month[month - 1]):
             report["errors"].append(
                 f"malformed timestamp in {ts_name}: {ts_value!r}")
             report["overall_status"] = "BLOCKED"
@@ -861,11 +889,26 @@ def verify_capsule_integrity(capsule: Capsule, evidence_files: dict[str, bytes],
                 f"malformed timestamp in {ts_name}: {ts_value!r}")
             report["overall_status"] = "BLOCKED"
             return False
+        # Seconds 0-59 (60 reserved for leap seconds, not accepted here)
         if not (0 <= second <= 59):
             report["errors"].append(
                 f"malformed timestamp in {ts_name}: {ts_value!r}")
             report["overall_status"] = "BLOCKED"
             return False
+        # Validate timezone offset ranges
+        if m.group("zone") != "Z":
+            offset_hour = int(m.group("offset_hour"))
+            offset_minute = int(m.group("offset_minute"))
+            if not (0 <= offset_hour <= 23):
+                report["errors"].append(
+                    f"malformed timestamp in {ts_name}: {ts_value!r}")
+                report["overall_status"] = "BLOCKED"
+                return False
+            if not (0 <= offset_minute <= 59):
+                report["errors"].append(
+                    f"malformed timestamp in {ts_name}: {ts_value!r}")
+                report["overall_status"] = "BLOCKED"
+                return False
         return True
 
     def _ts_of(obj, field: str):
@@ -1024,17 +1067,17 @@ def verify_capsule_integrity(capsule: Capsule, evidence_files: dict[str, bytes],
                 _validate_timestamp(
                     evidence_obj.get("recorded_at"),
                     f"evidence {evidence_id} (source_provenance).recorded_at",
-                    required=False)
+                    required=True)
             elif schema == "iaaf.evaluator.v1":
                 _validate_timestamp(
                     evidence_obj.get("timestamp_utc"),
                     f"evidence {evidence_id} (evaluator_attestation).timestamp_utc",
-                    required=False)
+                    required=True)
             elif schema == "iaaf.artifact.v1":
                 _validate_timestamp(
                     evidence_obj.get("sealed_at"),
                     f"evidence {evidence_id} (artifact_manifest).sealed_at",
-                    required=False)
+                    required=True)
     if not all_evidence_valid:
         report["evidence_valid"] = False
     # 4. Cross-experiment evidence binding checks

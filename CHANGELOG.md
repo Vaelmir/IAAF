@@ -1,5 +1,34 @@
 # IAAF Changelog
 
+## v0.1.9-alpha (released)
+
+### Fixed
+- **P1: Complete timestamp validation.** Calendar dates are validated against actual month lengths including leap years (February 29 in non-leap years rejected, February 29 in leap years accepted). Timezone offset hours (0-23) and minutes (0-59) are validated. Seconds are restricted to 0-59 (leap second 60 not accepted). Fractional seconds support 1-6 digits. Rejected values include: February 31, February 29 in non-leap years, `+99:99`, invalid offset minutes, explicit null timestamps on required fields.
+- **P1: Required evidence timestamps.** `source_provenance.recorded_at`, `evaluator_attestation.timestamp_utc`, and `artifact_manifest.sealed_at` are now `required=True` (matching their presence in required schema fields). Explicit null values produce `BLOCKED`.
+- **P1: Hardened top-level capsule parsing.** `Capsule.from_dict()` validates that `schema`, `capsule_id`, `experiment_id`, `sealed_at`, `sealed_by`, `signature`, and `key_id` are non-empty strings before any cryptographic or dictionary operations. `Claim.from_dict()` validates scalar string fields are non-empty. Added `AssuranceVerdict.from_dict()` with the same validation. `TrustPolicy.public_key_for()` guards against unhashable and empty key IDs (no `TypeError` on list-valued key_id).
+- **P1: Sandbox lifecycle fail-closed.** `launch()` now raises `SandboxLifecycleError` when expected outputs do not appear before timeout, or when `_close_sandbox_window()` returns False (VM did not shut down cleanly). Timeout is never reported as success. `VmLauncher.execute()` catches `SandboxLifecycleError` and returns a failed `LauncherResult`.
+- **Critical: Fixed evidence validity reporting bug.** Removed unconditional `all_evidence_valid = False` at the end of each evidence loop iteration in `verify_capsule_integrity()`, which had caused all capsules to be marked `evidence_valid=False` with `overall_status=CONTRADICTED` regardless of actual evidence validity.
+- **Critical: Fixed VmLauncher.execute() indentation.** Completion record validation and output reading were outside the `try` block referencing an undefined `report` variable. Restructured so all validation happens inside `try/except` with proper `LauncherResult` returns.
+
+### Added
+- Added `_is_leap_year()` helper for Gregorian calendar validation.
+- Added `_close_sandbox_window()` result checking in `launch()`.
+- Added `SandboxLifecycleError` exception class in `iaaf/vm/sandbox.py`.
+- Added `AssuranceVerdict.from_dict()` classmethod.
+- Adversarial tests: evidence type-to-schema mismatch, unknown evidence type, February 29 leap/non-leap year, timezone offset boundary values, fractional precision boundaries, null sealed_at, unhashable key_id in TrustPolicy.public_key_for().
+- 87 capsule tests (up from 57).
+
+### Changed
+- `iaaf/capsule.py` — calendar date validation, TZ offset validation, required evidence timestamps, scalar field validation in `Capsule.from_dict`/`Claim.from_dict`/`AssuranceVerdict.from_dict`, `TrustPolicy.public_key_for()` unhashable key guard, removed duplicate `_TIMESTAMP_RE` definition.
+- `iaaf/vm/sandbox.py` — `SandboxLifecycleError`, fail-closed shutdown, timeout never reported as success.
+- `iaaf/vm/launcher.py` — `SandboxLifecycleError` import and handler, fixed `execute()` indentation.
+- `iaaf/vm/exchange.py` — `completion.json` added to default diagnostic files set.
+- `tests/test_capsule.py` — 87 tests (up from 57), including timestamp edge cases, hardened parsing, evidence type/schema binding.
+
+### Testing note
+Host-side tests: 205 pass (148 original + 57 capsule tests at release time; 87 capsule tests in v0.1.9-alpha).
+Sandbox-backed tests not rerun during release hardening (require provisioned Windows runner).
+
 ## v0.1.0-alpha (released)
 
 ### Added
@@ -247,9 +276,9 @@ Windows runner).
   - `assurance_verdict.determined_at`
   - `artifact_manifest.sealed_at`
   Null, non-string, empty, impossible calendar values (month 99, day 30 in February, hour 99, etc.), missing timezones, non-`T` separators (space instead of `T`), invalid offsets, and malformed fractional seconds all produce `BLOCKED` with explicit validation error.
-- **Test hardening.** 57 capsule tests (up from 55), including adversarial
+- **Test hardening.** 57 capsule tests (at release time), including adversarial
   tests for evidence schema validation, timestamp parsing, malformed inputs,
-  and cross-experiment binding.
+  and cross-experiment binding. (Superseded by 87 tests in v0.1.9-alpha.)
 
 ### Changed
 - `iaaf/capsule.py` — evidence object validation, artifact manifest validation,

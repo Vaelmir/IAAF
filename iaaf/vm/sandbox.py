@@ -33,6 +33,16 @@ class WsbValidationError(RuntimeError):
     pass
 
 
+class SandboxLifecycleError(RuntimeError):
+    """Raised when Windows Sandbox lifecycle cannot be cleanly managed.
+
+    This includes shutdown failures, timeout on expected outputs, and
+    single-instance conflicts. Fail-closed: never reports success when
+    the sandbox did not shut down cleanly.
+    """
+    pass
+
+
 @dataclass
 class SandboxConfig:
     """Configuration for a Windows Sandbox session.
@@ -155,15 +165,17 @@ def launch(wsb_path: Path, timeout_s: int = 300, expected_outputs: set[str] | No
         output_dir: Path to the output directory to monitor for files.
 
     Returns:
-        Process return code (0 for success).
+        0 on successful execution and clean sandbox shutdown.
 
     Raises:
         SandboxUnavailable: If Windows Sandbox is not installed/enabled.
-        subprocess.TimeoutExpired: If sandbox exceeds timeout.
+        SandboxLifecycleError: If expected outputs do not appear before
+            timeout, or if the sandbox VM does not shut down cleanly.
+        subprocess.TimeoutExpired: If the launcher process exceeds timeout.
     """
     if not sandbox_available():
         raise SandboxUnavailable("Windows Sandbox not installed/enabled")
-    
+
     # WindowsSandbox.exe is just a launcher that starts the VM and exits quickly.
     # The actual VM (vmwp.exe) continues running the LogonCommand.
     # We launch it without waiting for the launcher to exit.
@@ -176,13 +188,13 @@ def launch(wsb_path: Path, timeout_s: int = 300, expected_outputs: set[str] | No
     )
     # Give the VM time to start
     time.sleep(2)
-    
+
     # Wait for the launcher to exit (it exits quickly)
     try:
         proc.wait(timeout=10)
     except subprocess.TimeoutExpired:
         pass  # launcher might still be running, that's OK
-    
+
     # For sandboxes WITH LogonCommand: the VM runs the command and exits when done.
     # We wait for the expected outputs to appear AND be stable (same size across
     # two consecutive polls) so we know they are flushed and closed before reading.
@@ -194,7 +206,6 @@ def launch(wsb_path: Path, timeout_s: int = 300, expected_outputs: set[str] | No
     start_time = time.time()
     last_sizes: dict[str, int] = {}
     stable_count: dict[str, int] = {}
-    shutdown_ok = False
     while time.time() - start_time < timeout_s:
         # Check if expected outputs exist and are stable
         if expected_outputs and output_dir and output_dir.exists():
@@ -213,11 +224,18 @@ def launch(wsb_path: Path, timeout_s: int = 300, expected_outputs: set[str] | No
                         all_stable = False
                 if all_stable:
                     shutdown_ok = _close_sandbox_window()
+                    if not shutdown_ok:
+                        raise SandboxLifecycleError(
+                            "Sandbox outputs stabilized but VM did not shut down cleanly; "
+                            "subsequent launches may be blocked by single-instance restriction")
                     return 0
         time.sleep(1)
-    # Timeout: attempt graceful shutdown anyway and report diagnostics.
-    shutdown_ok = _close_sandbox_window()
-    return 0
+    # Timeout: expected outputs did not appear before the deadline.
+    # Attempt graceful shutdown anyway, then raise so the caller knows
+    # the sandbox did not complete successfully.
+    _close_sandbox_window()
+    raise SandboxLifecycleError(
+        f"Sandbox did not produce expected outputs within {timeout_s}s timeout")
 
 
 def _close_sandbox_window() -> bool:
