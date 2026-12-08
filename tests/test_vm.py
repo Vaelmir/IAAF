@@ -2,10 +2,15 @@ import os
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import MagicMock, patch
 
 from iaaf.vm.exchange import Exchange, ExchangeError
+from iaaf.vm.launcher import VmLauncher, LauncherResult
 from iaaf.vm.sandbox import (
     SandboxConfig,
+    SandboxLifecycleError,
+    SandboxUnavailable,
+    launch,
     sandbox_available,
     validate_wsb_file,
     WsbValidationError,
@@ -184,6 +189,152 @@ class TestSandboxConfig(unittest.TestCase):
 </Configuration>"""
         with self.assertRaises(WsbValidationError):
             SandboxConfig._validate_xml(xml)
+
+
+class TestSandboxLifecycle(unittest.TestCase):
+    """Mocked tests for Windows Sandbox lifecycle failure paths.
+
+    These tests do not launch a real Windows Sandbox instance. They mock
+    subprocess.Popen, _close_sandbox_window, and time.sleep to exercise
+    the fail-closed behavior of launch().
+    """
+
+    def setUp(self):
+        self.tmpdir = tempfile.mkdtemp()
+        self.output_dir = Path(self.tmpdir) / "output"
+        self.output_dir.mkdir()
+        self.wsb_path = Path(self.tmpdir) / "test.wsb"
+
+    def _stable_output_files(self, filenames):
+        """Create files with stable content in the output dir."""
+        for name in filenames:
+            (self.output_dir / name).write_bytes(b"stable-content")
+
+    def _mock_popen(self, mock_popen):
+        """Configure a mock Popen that returns a process exiting quickly."""
+        mock_proc = MagicMock()
+        mock_proc.wait.return_value = None
+        mock_popen.return_value = mock_proc
+        return mock_proc
+
+    @patch("iaaf.vm.sandbox.sandbox_available", return_value=True)
+    @patch("iaaf.vm.sandbox.time.sleep", return_value=None)
+    @patch("iaaf.vm.sandbox._close_sandbox_window", return_value=True)
+    def test_launch_success_on_stable_output_and_shutdown(
+        self, mock_close, mock_sleep, mock_available
+    ):
+        """Stable outputs + successful shutdown → launch returns 0."""
+        with patch("iaaf.vm.sandbox.subprocess.Popen") as mock_popen:
+            self._mock_popen(mock_popen)
+            self._stable_output_files({"result.json", "completion.json"})
+
+            rc = launch(
+                self.wsb_path,
+                timeout_s=5,
+                expected_outputs={"result.json", "completion.json"},
+                output_dir=self.output_dir,
+            )
+            self.assertEqual(rc, 0)
+            mock_close.assert_called()
+
+    @patch("iaaf.vm.sandbox.sandbox_available", return_value=True)
+    @patch("iaaf.vm.sandbox.time.sleep", return_value=None)
+    @patch("iaaf.vm.sandbox._close_sandbox_window", return_value=True)
+    def test_launch_timeout_when_outputs_missing(
+        self, mock_close, mock_sleep, mock_available
+    ):
+        """Expected outputs never appear → SandboxLifecycleError."""
+        with patch("iaaf.vm.sandbox.subprocess.Popen") as mock_popen:
+            self._mock_popen(mock_popen)
+            # No output files created at all
+            with self.assertRaises(SandboxLifecycleError):
+                launch(
+                    self.wsb_path,
+                    timeout_s=1,
+                    expected_outputs={"result.json", "completion.json"},
+                    output_dir=self.output_dir,
+                )
+
+    @patch("iaaf.vm.sandbox.sandbox_available", return_value=True)
+    @patch("iaaf.vm.sandbox.time.sleep", return_value=None)
+    @patch("iaaf.vm.sandbox._close_sandbox_window", return_value=True)
+    def test_launch_timeout_when_outputs_never_stabilize(
+        self, mock_close, mock_sleep, mock_available
+    ):
+        """Outputs appear but never stabilize → SandboxLifecycleError."""
+        with patch("iaaf.vm.sandbox.subprocess.Popen") as mock_popen:
+            self._mock_popen(mock_popen)
+            # Create both expected output files, then keep changing one size
+            result_file = self.output_dir / "result.json"
+            completion_file = self.output_dir / "completion.json"
+            result_file.write_bytes(b"initial")
+            completion_file.write_bytes(b"done")
+
+            original_iterdir = Path.iterdir
+
+            def changing_iterdir(path_self):
+                if path_self == self.output_dir:
+                    current = result_file.stat().st_size if result_file.exists() else 0
+                    result_file.write_bytes(b"x" * (current + 1))
+                return original_iterdir(path_self)
+
+            with patch.object(Path, "iterdir", changing_iterdir):
+                with self.assertRaises(SandboxLifecycleError):
+                    launch(
+                        self.wsb_path,
+                        timeout_s=1,
+                        expected_outputs={"result.json", "completion.json"},
+                        output_dir=self.output_dir,
+                    )
+
+    @patch("iaaf.vm.sandbox.sandbox_available", return_value=True)
+    @patch("iaaf.vm.sandbox.time.sleep", return_value=None)
+    @patch("iaaf.vm.sandbox._close_sandbox_window", return_value=False)
+    def test_launch_fails_when_shutdown_fails(
+        self, mock_close, mock_sleep, mock_available
+    ):
+        """Stable outputs but shutdown fails → SandboxLifecycleError."""
+        with patch("iaaf.vm.sandbox.subprocess.Popen") as mock_popen:
+            self._mock_popen(mock_popen)
+            self._stable_output_files({"result.json", "completion.json"})
+
+            with self.assertRaises(SandboxLifecycleError):
+                launch(
+                    self.wsb_path,
+                    timeout_s=5,
+                    expected_outputs={"result.json", "completion.json"},
+                    output_dir=self.output_dir,
+                )
+
+    @patch("iaaf.vm.sandbox.sandbox_available", return_value=True)
+    @patch("iaaf.vm.sandbox.time.sleep", return_value=None)
+    @patch("iaaf.vm.sandbox._close_sandbox_window", return_value=True)
+    def test_launcher_result_failed_on_lifecycle_error(
+        self, mock_close, mock_sleep, mock_available
+    ):
+        """VmLauncher.execute() converts SandboxLifecycleError into failed result."""
+        tmp_round = tempfile.mkdtemp()
+        try:
+            launcher = VmLauncher(timeout_s=1, memory_mb=256)
+
+            # Mock launch to raise SandboxLifecycleError
+            with patch(
+                "iaaf.vm.launcher.launch", side_effect=SandboxLifecycleError("boom")
+            ):
+                result = launcher.execute(
+                    round_id="test-round",
+                    candidate_input={"candidate_main.py": b"print(1)"},
+                    expected_outputs={"result.json"},
+                )
+
+            self.assertIsInstance(result, LauncherResult)
+            self.assertFalse(result.success)
+            self.assertEqual(result.returncode, -1)
+            self.assertIn("sandbox_lifecycle", result.error.lower())
+        finally:
+            import shutil
+
+            shutil.rmtree(tmp_round, ignore_errors=True)
 
 
 if __name__ == "__main__":

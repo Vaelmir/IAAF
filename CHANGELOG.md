@@ -26,7 +26,7 @@
 - `tests/test_capsule.py` — 87 tests (up from 57), including timestamp edge cases, hardened parsing, evidence type/schema binding.
 
 ### Testing note
-Host-side tests: 205 pass (148 original + 57 capsule tests at release time; 87 capsule tests in v0.1.9-alpha).
+Host-side tests: 221 pass (134 non-capsule + 87 capsule tests).
 Sandbox-backed tests not rerun during release hardening (require provisioned Windows runner).
 
 ## v0.1.0-alpha (released)
