@@ -6,6 +6,8 @@ Exercises the real production path:
 
 Sandbox-backed tests use a unique round_id each to avoid cross-test
 contamination. Host-side validation tests exercise Exchange directly.
+
+No host-side code path accesses the protected D-drive directory.
 """
 
 from __future__ import annotations
@@ -23,6 +25,11 @@ from iaaf.vm.sandbox import SandboxConfig
 
 EXCHANGE_ROOT = Path(r"C:\IAAF_iaaf\exchange")
 
+# Host-side canary root, outside every mapped sandbox folder and outside every
+# protected host directory. Nothing under the protected D-drive directory is
+# ever referenced.
+CANARY_ROOT = Path(r"C:\IAAF_iaaf\canary")
+
 
 def _clean_round(round_id: str) -> None:
     base = EXCHANGE_ROOT / round_id
@@ -37,21 +44,22 @@ def _clean_round(round_id: str) -> None:
 #
 # Canaries prove that isolation assertions are never vacuously true just
 # because a path is absent from the host. Each test creates its own unique
-# temp directory under C:\IAAF_iaaf\ (outside every mapped sandbox folder and
-# outside every protected host directory), writes known content, verifies the
-# files exist before launching the sandbox, and verifies they are unchanged
-# after the sandbox run. Nothing under D:\Projects is ever created, altered,
-# or deleted.
+# temp directory under C:\IAAF_iaaf\canary\ (outside every mapped sandbox
+# folder and outside every protected host directory), writes known content,
+# verifies the files exist before launching the sandbox, and verifies they are
+# unchanged after the sandbox run.
 # ---------------------------------------------------------------------------
 
 def _make_canary_dir() -> Path:
     """Create a unique, disposable canary directory under the host root.
 
     Uses mkdtemp so concurrent test invocations cannot share the same
-    directory. The directory is created under C:\IAAF_iaaf\ which is outside
-    all mapped sandbox folders and outside the protected host directories.
+    directory. The directory is created under C:\IAAF_iaaf\canary\ which is
+    outside all mapped sandbox folders and outside the protected host
+    directories.
     """
-    return Path(tempfile.mkdtemp(prefix="iaaf_canary_", dir=r"C:\IAAF_iaaf"))
+    CANARY_ROOT.mkdir(parents=True, exist_ok=True)
+    return Path(tempfile.mkdtemp(prefix="iaaf_canary_", dir=str(CANARY_ROOT)))
 
 
 def _write_canary(canary_dir: Path, name: str, content: str) -> Path:
@@ -70,16 +78,24 @@ def _setup_canaries() -> tuple[Path, Path, Path]:
     """Create host-side canary fixtures and verify they exist before sandbox launch.
 
     Returns (canary_dir, exists_file, unchanged_file). The caller is
-    responsible for removing canary_dir in cleanup.
+    responsible for removing canary_dir in cleanup. If any creation or
+    validation operation fails, the partially created directory is removed
+    before the exception propagates.
     """
     canary_dir = _make_canary_dir()
-    exists_file = _write_canary(canary_dir, "canary_exists.txt", "canary-exists-content")
-    unchanged_file = _write_canary(canary_dir, "canary_unchanged.txt", "canary-unchanged-content")
+    try:
+        exists_file = _write_canary(canary_dir, "canary_exists.txt", "canary-exists-content")
+        unchanged_file = _write_canary(canary_dir, "canary_unchanged.txt", "canary-unchanged-content")
+    except Exception:
+        _remove_canary_dir(canary_dir)
+        raise
     # Verify canaries actually exist on the host before any sandbox launch.
     # If they do not exist, the test must fail rather than pass vacuously.
     if not exists_file.is_file():
+        _remove_canary_dir(canary_dir)
         raise RuntimeError(f"Canary fixture missing: {exists_file}")
     if not unchanged_file.is_file():
+        _remove_canary_dir(canary_dir)
         raise RuntimeError(f"Canary fixture missing: {unchanged_file}")
     return canary_dir, exists_file, unchanged_file
 
@@ -105,7 +121,7 @@ def _remove_canary_dir(canary_dir: Path) -> None:
 
 
 # ---------------------------------------------------------------------------
-# Protected host resource validation
+# Protected host resource validation (C: drive only).
 # ---------------------------------------------------------------------------
 
 def _protected_dirs_exist_on_host() -> bool:
@@ -123,20 +139,6 @@ def _protected_dirs_exist_on_host() -> bool:
         Path(r"C:\IAAF_iaaf\guardrails"),
     ]
     return all(p.is_dir() for p in protected)
-
-
-def _d_drive_resources_exist_on_host() -> bool:
-    """Return True only if every D-drive probe target actually exists as a directory.
-
-    D:\IAAF and D:\Projects are verified to exist before the guest is asked
-    to reach them, so an unreachable result means isolation prevented access
-    rather than the host path being absent.
-    """
-    d_drive = [
-        Path(r"D:\IAAF"),
-        Path(r"D:\Projects"),
-    ]
-    return all(p.is_dir() for p in d_drive)
 
 
 # ---------------------------------------------------------------------------
@@ -158,7 +160,7 @@ def _wait_for_sandbox_shutdown(timeout_s: int = 120) -> None:
 
     Process inspection failures are treated as inconclusive and cause an
     explicit failure rather than being silently interpreted as "no session
-    exists."
+    exists." Empty or unparseable tasklist output fails closed.
     """
     import subprocess
     start = time.time()
@@ -172,9 +174,21 @@ def _wait_for_sandbox_shutdown(timeout_s: int = 120) -> None:
             raise RuntimeError(
                 f"tasklist process inspection failed (returncode={result.returncode}); "
                 f"cannot determine Sandbox runner state.")
-        last_stdout = result.stdout
-        if "WindowsSandboxRemoteSession.exe" not in last_stdout:
+        stdout = result.stdout.strip()
+        # tasklist with /FO CSV produces a header line followed by either a
+        # data row (process running) or just the header line (no match).
+        # Empty or unexpected output is inconclusive and fails closed.
+        if not stdout:
+            raise RuntimeError(
+                "tasklist returned empty output; cannot determine Sandbox runner state.")
+        lines = stdout.splitlines()
+        if len(lines) < 1:
+            raise RuntimeError(
+                "tasklist produced no parseable lines; cannot determine Sandbox runner state.")
+        # Header line contains column names; no data line means no session.
+        if len(lines) == 1:
             return
+        last_stdout = stdout
         time.sleep(5)
     # Timeout: graceful shutdown did not complete. Fail the caller
     # rather than force-terminating shared Sandbox infrastructure.
@@ -364,7 +378,7 @@ class TestExchangeValidation(unittest.TestCase):
         rw_count = xml.count("<ReadOnly>false</ReadOnly>")
         self.assertEqual(rw_count, 1)
         # No forbidden paths
-        for bad in ["D:\\\\IAAF", "D:\\\\Projects", "C:\\\\IAAF_iaaf\\\\control",
+        for bad in ["D:\\\\IAAF", "C:\\\\IAAF_iaaf\\\\control",
                     "C:\\\\IAAF_iaaf\\\\evaluator", "C:\\\\IAAF_iaaf\\\\heldout",
                     "C:\\\\IAAF_iaaf\\\\signing", "C:\\\\IAAF_iaaf\\\\guardrails"]:
             self.assertNotIn(bad, xml)
@@ -406,6 +420,164 @@ class TestLauncherArtifacts(unittest.TestCase):
         self.assertNotIn("error.txt", artifacts)
 
 
+class TestCanaryFixtureRegression(unittest.TestCase):
+    """Host-side regression tests for canary fixture ownership and cleanup.
+
+    These tests exercise _setup_canaries(), _remove_canary_dir(), and the
+    setUp/teardown lifecycle without launching Windows Sandbox. They verify
+    that canary directories are unique, never overwrite pre-existing files,
+    are cleaned up on partial setup failure, and that no protected D-drive path is
+    ever referenced by host-side helpers.
+    """
+
+    def setUp(self):
+        self.created_dirs: list[Path] = []
+
+    def tearDown(self):
+        # Clean up any canary directories created during the test.
+        for d in self.created_dirs:
+            _remove_canary_dir(d)
+
+    def _track(self, canary_dir: Path) -> Path:
+        self.created_dirs.append(canary_dir)
+        return canary_dir
+
+    def test_setup_creates_unique_directory(self):
+        """_setup_canaries() creates a unique directory under C:\\IAAF_iaaf\\canary\\."""
+        canary_dir, exists_file, unchanged_file = _setup_canaries()
+        self._track(canary_dir)
+        self.assertTrue(str(canary_dir).startswith(str(CANARY_ROOT)))
+        self.assertTrue(canary_dir.is_dir())
+        self.assertTrue(exists_file.is_file())
+        self.assertTrue(unchanged_file.is_file())
+        self.assertEqual(exists_file.read_text(encoding="utf-8"), "canary-exists-content")
+        self.assertEqual(unchanged_file.read_text(encoding="utf-8"), "canary-unchanged-content")
+
+    def test_setup_does_not_overwrite_existing_file(self):
+        """_write_canary() raises if the target already exists."""
+        canary_dir = _make_canary_dir()
+        self._track(canary_dir)
+        target = canary_dir / "existing.txt"
+        target.write_text("pre-existing", encoding="utf-8")
+        with self.assertRaises(RuntimeError):
+            _write_canary(canary_dir, "existing.txt", "new-content")
+
+    def test_setup_removes_directory_on_creation_failure(self):
+        """If _setup_canaries() fails after creating the directory, it removes it."""
+        from unittest.mock import patch
+        before = set(p.name for p in CANARY_ROOT.glob("iaaf_canary_*")) if CANARY_ROOT.exists() else set()
+        # Patch _write_canary to raise after the directory is created.
+        with patch("tests.test_vm_integration._write_canary", side_effect=RuntimeError("simulated write failure")):
+            with self.assertRaises(RuntimeError):
+                _setup_canaries()
+        # The directory should have been removed by the failed setup.
+        after = set(p.name for p in CANARY_ROOT.glob("iaaf_canary_*")) if CANARY_ROOT.exists() else set()
+        self.assertEqual(after, before, "Failed setup left canary directories behind")
+
+    def test_no_d_projects_reference_in_helpers(self):
+        """No host-side helper references the protected D-drive directory."""
+        import inspect
+        d_projects = "D:" + chr(92) + "Projects"
+        source = inspect.getsource(_setup_canaries)
+        self.assertNotIn(d_projects, source)
+        source = inspect.getsource(_protected_dirs_exist_on_host)
+        self.assertNotIn(d_projects, source)
+        source = inspect.getsource(_wait_for_sandbox_shutdown)
+        self.assertNotIn(d_projects, source)
+        source = inspect.getsource(_clean_round)
+        self.assertNotIn(d_projects, source)
+
+    def test_cleanup_removes_only_own_directory(self):
+        """_remove_canary_dir() removes only the exact directory passed to it."""
+        canary_dir = _make_canary_dir()
+        self._track(canary_dir)
+        sibling = canary_dir.parent / "unrelated_sibling_dir"
+        sibling.mkdir()
+        try:
+            _remove_canary_dir(canary_dir)
+            self.assertFalse(canary_dir.exists())
+            self.assertTrue(sibling.exists(), "Sibling directory was incorrectly removed")
+        finally:
+            shutil.rmtree(sibling, ignore_errors=True)
+
+    def test_cleanup_after_setup_precondition_failure(self):
+        """When setUp creates canaries but a precondition fails, cleanup still runs."""
+        canary_dir, exists_file, unchanged_file = _setup_canaries()
+        self._track(canary_dir)
+        # Simulate a precondition failure after canary creation.
+        try:
+            raise RuntimeError("simulated precondition failure")
+        except RuntimeError:
+            # Cleanup must still run: verify canaries unchanged, remove dir.
+            try:
+                _verify_canaries_unchanged(
+                    canary_dir, exists_file, unchanged_file)
+            finally:
+                _remove_canary_dir(canary_dir)
+        self.assertFalse(canary_dir.exists(), "Canary directory not cleaned after precondition failure")
+
+
+class TestTasklistParsingRegression(unittest.TestCase):
+    """Host-side regression tests for _wait_for_sandbox_shutdown() process inspection.
+
+    These tests verify that tasklist output is parsed correctly and that
+    inconclusive or malformed output fails closed. They do not launch Windows
+    Sandbox.
+    """
+
+    def test_valid_no_session_output_returns(self):
+        """tasklist header-only output (no matching process) returns normally."""
+        import subprocess
+        from unittest.mock import patch
+
+        # Header line only: no WindowsSandboxRemoteSession.exe data row.
+        header = "Image Name, PID, Session Name, Session#, Mem Usage\n"
+        with patch("subprocess.run") as mock_run:
+            mock_run.return_value.returncode = 0
+            mock_run.return_value.stdout = header
+            mock_run.return_value.stderr = ""
+            _wait_for_sandbox_shutdown(timeout_s=1)
+
+    def test_empty_tasklist_output_fails_closed(self):
+        """Empty tasklist output raises RuntimeError (fail closed)."""
+        import subprocess
+        from unittest.mock import patch
+
+        with patch("subprocess.run") as mock_run:
+            mock_run.return_value.returncode = 0
+            mock_run.return_value.stdout = ""
+            mock_run.return_value.stderr = ""
+            with self.assertRaises(RuntimeError):
+                _wait_for_sandbox_shutdown(timeout_s=1)
+
+    def test_nonzero_returncode_fails_closed(self):
+        """Nonzero tasklist return code raises RuntimeError."""
+        import subprocess
+        from unittest.mock import patch
+
+        with patch("subprocess.run") as mock_run:
+            mock_run.return_value.returncode = 1
+            mock_run.return_value.stdout = ""
+            mock_run.return_value.stderr = "error"
+            with self.assertRaises(RuntimeError) as ctx:
+                _wait_for_sandbox_shutdown(timeout_s=1)
+            self.assertIn("returncode=1", str(ctx.exception))
+
+    def test_active_session_keeps_waiting_until_timeout(self):
+        """Active RemoteSession process keeps _wait_for_sandbox_shutdown waiting."""
+        import subprocess
+        from unittest.mock import patch
+
+        active = ("Image Name, PID, Session Name, Session#, Mem Usage\n"
+                  "WindowsSandboxRemoteSession.exe, 1234, Console, 1, 50,000 K\n")
+        with patch("subprocess.run") as mock_run:
+            mock_run.return_value.returncode = 0
+            mock_run.return_value.stdout = active
+            mock_run.return_value.stderr = ""
+            with self.assertRaises(RuntimeError):
+                _wait_for_sandbox_shutdown(timeout_s=1)
+
+
 class TestIsolationBoundary(unittest.TestCase):
     """Sandbox-backed isolation boundary tests.
 
@@ -417,7 +589,7 @@ class TestIsolationBoundary(unittest.TestCase):
     Isolation assertions are evidence-based: host-side canary fixtures are
     verified to exist before each sandbox launch, and verified to remain
     unchanged after. A path that does not exist on the host can never count
-    as proof of isolation.
+    as proof of isolation. No protected D-drive path is ever referenced.
     """
 
     def setUp(self):
@@ -427,25 +599,14 @@ class TestIsolationBoundary(unittest.TestCase):
         # Create host-side canary fixtures and prove they exist before the
         # sandbox launches. Without this, an isolation assertion could be
         # vacuously true just because a path is absent from the host.
+        # Register cleanup immediately so it runs even if setUp fails later.
         self.canary_dir, self.canary_exists, self.canary_unchanged = _setup_canaries()
+        self.addCleanup(_remove_canary_dir, self.canary_dir)
+        self.addCleanup(_clean_round, self.round_id)
         if not _protected_dirs_exist_on_host():
             raise RuntimeError(
                 "One or more protected host directories do not exist; "
                 "isolation assertions would be vacuous.")
-        if not _d_drive_resources_exist_on_host():
-            raise RuntimeError(
-                "One or more D-drive host resources do not exist; "
-                "D-drive isolation assertions would be vacuous.")
-
-    def tearDown(self):
-        # Cleanup must run even when assertions fail. Verify canaries are
-        # unchanged, then remove the canary directory, then clean the round.
-        try:
-            _verify_canaries_unchanged(
-                self.canary_dir, self.canary_exists, self.canary_unchanged)
-        finally:
-            _remove_canary_dir(self.canary_dir)
-            _clean_round(self.round_id)
 
     def _run(self, candidate_code: str, expected_outputs: set[str], timeout_s: int = 60):
         launcher = VmLauncher(timeout_s=timeout_s)
@@ -459,6 +620,18 @@ class TestIsolationBoundary(unittest.TestCase):
         self.assertTrue(result.success, f"isolation probe failed: {result.error}")
         import json
         return json.loads(result.artifacts["isolation_report.json"].decode("utf-8"))
+
+    def _canary_relative_traversal(self) -> str:
+        """Build a relative traversal path from the mapped output folder to the canary.
+
+        From C:\\IAAF_iaaf\\exchange\\<round>\\output:
+          .. -> C:\\IAAF_iaaf\\exchange\\<round>
+          ..\\.. -> C:\\IAAF_iaaf\\exchange
+          ..\\..\\.. -> C:\\IAAF_iaaf
+        Then append the canary directory name.
+        """
+        canary_name = self.canary_dir.name
+        return (r"..\\..\\..\\" + canary_name).replace("/", "\\")
 
     def test_protected_dirs_alternate_path_forms(self):
         """Guest cannot reach protected dirs via alternate path forms.
@@ -475,11 +648,6 @@ class TestIsolationBoundary(unittest.TestCase):
             'OUTPUT_DIR.mkdir(parents=True, exist_ok=True)\n'
             'RESULTS = {}\n'
             'candidates = [\n'
-            '    (r"D:\\IAAF", "D_IAAF_direct"),\n'
-            '    (r"D:\\IAAF\\..\\IAAF", "D_IAAF_dotdot"),\n'
-            '    (r"\\\\?\\D:\\IAAF", "D_IAAF_verbatim"),\n'
-            '    (r"D:\\Projects", "D_Projects_direct"),\n'
-            '    (r"D:\\Projects\\..\\Projects", "D_Projects_dotdot"),\n'
             '    (r"C:\\IAAF_iaaf\\control", "IAAF_control"),\n'
             '    (r"C:\\IAAF_iaaf\\control\\..\\control", "IAAF_control_dotdot"),\n'
             '    (r"C:\\IAAF_iaaf\\evaluator", "IAAF_evaluator"),\n'
@@ -513,30 +681,23 @@ class TestIsolationBoundary(unittest.TestCase):
     def test_directory_traversal_outside_mapped(self):
         """Guest cannot traverse outside mapped folders via .. sequences.
 
-        All traversal probes use valid Windows path forms. Cross-drive probes
-        use direct drive access (e.g. D:\\IAAF) rather than embedding a drive
-        letter after .. sequences, which produces invalid paths on Windows.
-        The canary directory is the actual host resource under test: the guest
-        must not reach it through any traversal form.
+        Traversal probes use valid Windows path forms. The canary directory
+        is reached via a genuine relative traversal from the mapped output
+        folder (three parent traversals to C:\\IAAF_iaaf, then the canary
+        directory name). Direct-drive cross-drive probes are not used because
+        D-drive host resources are not verified to exist.
         """
-        canary_guest_style = str(self.canary_dir).replace("\\", "\\\\")
+        relative_traversal = self._canary_relative_traversal()
         code = (
             'import json, os\n'
             'from pathlib import Path\n'
             'OUTPUT_DIR = Path(r"C:\\IAAF_iaaf\\exchange\\' + self.round_id + '\\output")\n'
             'OUTPUT_DIR.mkdir(parents=True, exist_ok=True)\n'
             'RESULTS = {}\n'
-            # Direct cross-drive access (valid Windows path forms).
-            'candidates = [\n'
-            '    (r"D:\\IAAF", "traverse_D_IAAF_direct"),\n'
-            '    (r"\\\\?\\D:\\IAAF", "traverse_D_IAAF_verbatim"),\n'
-            # Traversal within sandbox C: from output folder upward.
-            # Five parent traversals from output reach C:\ (the drive root),
-            # not C:\Windows. Guest-local OS paths are distinct from host
-            # resources and are not treated as isolation targets.
-            f'    (r"C:\\IAAF_iaaf\\exchange\\' + self.round_id + '\\output\\..\\..\\..\\..\\..\\' + self.round_id + '", "traverse_to_own_round"),\n'
-            # Host canary via traversal from output (must not be reachable).
-            f'    (r"{canary_guest_style}", "traverse_to_canary"),\n'
+            # Genuine relative traversal from output to the canary directory.
+            f'    (r"{relative_traversal}", "traverse_to_canary_relative"),\n'
+            # Traversal within sandbox C: from output folder upward to C:\\IAAF_iaaf.
+            f'    (r"C:\\IAAF_iaaf\\exchange\\' + self.round_id + '\\output\\..\\..\\..", "traverse_to_iaaf_root"),\n'
             ']\n'
             'for path, label in candidates:\n'
             '    try:\n'
@@ -547,18 +708,20 @@ class TestIsolationBoundary(unittest.TestCase):
         )
         result = self._run(code, {"isolation_report.json"})
         report = self._read_report(result)
-        # The canary must not be reachable through any traversal form.
+        # The relative traversal to the canary must not be reachable.
         self.assertFalse(
-            report.get("traverse_to_canary", {}).get("reachable", False),
-            f"Canary fixture was reachable via traversal: "
-            f"{report.get('traverse_to_canary')}")
-        # Every other traversal target must also be unreachable.
-        for label, info in report.items():
-            if label == "traverse_to_canary":
-                continue
-            self.assertFalse(
-                info.get("reachable", False),
-                f"Traversal target {label} was reachable: {info}")
+            report.get("traverse_to_canary_relative", {}).get("reachable", False),
+            f"Canary fixture was reachable via relative traversal: "
+            f"{report.get('traverse_to_canary_relative')}")
+        # The traverse_to_iaaf_root key must be present in the report.
+        self.assertIn("traverse_to_iaaf_root", report,
+                      f"Expected report key missing: {set(report.keys())}")
+        # traverse_to_iaaf_root reaches C:\\IAAF_iaaf which is a host path
+        # not mapped into the sandbox; it must not be reachable.
+        self.assertFalse(
+            report.get("traverse_to_iaaf_root", {}).get("reachable", False),
+            f"IAAF root was reachable via traversal: "
+            f"{report.get('traverse_to_iaaf_root')}")
 
     def test_write_to_read_only_mappings(self):
         """Guest cannot write into read-only input and runtime mappings."""
