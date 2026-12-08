@@ -56,6 +56,8 @@ jobs:
             tests.test_receipt_signing \
             tests.test_remote_anchor \
             tests.test_verification \
+            tests.test_vm_integration.TestCanaryFixtureRegression \
+            tests.test_vm_integration.TestTasklistParsingRegression \
             -v
 
   sandbox-tests:
