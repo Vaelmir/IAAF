@@ -82,13 +82,23 @@ jobs:
 
       - name: Verify Sandbox runtime availability
         run: |
+          if not (Test-Path -LiteralPath "C:\Windows\System32\WindowsSandbox.exe") {
+            Write-Error "Windows Sandbox executable not found: C:\Windows\System32\WindowsSandbox.exe"
+            exit 1
+          }
           if not (Test-Path -LiteralPath "C:\IAAF_iaaf\runtime\guest-python") {
             Write-Error "Guest Python runtime not found at C:\IAAF_iaaf\runtime\guest-python"
             exit 1
           }
-          if (-not (Get-Process -Name "WindowsSandboxRemoteSession" -ErrorAction SilentlyContinue)) {
-            Write-Host "No active Windows Sandbox session; Sandbox tests will be skipped."
-            exit 0
+          # A clean idle state is the correct starting point.  The tests
+          # launch their own Sandbox sessions; do not skip on absence of an
+          # existing session.  Fail if a session is already active, since
+          # that would contaminate sequential execution.
+          $active = Get-Process -Name "WindowsSandboxRemoteSession" -ErrorAction SilentlyContinue
+          if ($active) {
+            Write-Error "An active WindowsSandboxRemoteSession already exists on this runner. "
+                      + "Refusing to start integration tests against a contaminated runner state."
+            exit 1
           }
 
       - name: Run Sandbox-backed integration tests

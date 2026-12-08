@@ -31,15 +31,73 @@ def _clean_round(round_id: str) -> None:
     wsb.unlink(missing_ok=True)
 
 
+# Host-side canary directories outside all mapped folders and outside the
+# protected host directories. Used to prove that protected paths actually
+# exist on the host before the sandbox test runs, so an isolation assertion
+# is never vacuously true just because a path is absent.
+CANARY_ROOT = Path(r"C:\IAAF_iaaf\canary")
+CANARY_EXISTS_FILE = CANARY_ROOT / "canary_exists.txt"
+CANARY_UNCHANGED_FILE = CANARY_ROOT / "canary_unchanged.txt"
+
+
+def _setup_canaries() -> None:
+    """Create host-side canary fixtures and verify they exist before sandbox launch.
+
+    Canaries are owned by the test suite, disposable, and located outside all
+    mapped sandbox folders and outside the protected host directories.
+    Nothing under D:\\Projects is created, altered, or deleted.
+    """
+    CANARY_ROOT.mkdir(parents=True, exist_ok=True)
+    CANARY_EXISTS_FILE.write_text("canary-exists-content", encoding="utf-8")
+    CANARY_UNCHANGED_FILE.write_text("canary-unchanged-content", encoding="utf-8")
+    # Verify canaries actually exist on the host before any sandbox launch.
+    # If they do not exist, the test must fail rather than pass vacuously.
+    if not CANARY_EXISTS_FILE.exists():
+        raise RuntimeError(f"Canary fixture missing: {CANARY_EXISTS_FILE}")
+    if not CANARY_UNCHANGED_FILE.exists():
+        raise RuntimeError(f"Canary fixture missing: {CANARY_UNCHANGED_FILE}")
+
+
+def _verify_canaries_unchanged() -> None:
+    """Verify host-side canaries still exist with unchanged content after sandbox run."""
+    if not CANARY_EXISTS_FILE.exists():
+        raise RuntimeError(f"Canary fixture missing after sandbox run: {CANARY_EXISTS_FILE}")
+    if CANARY_EXISTS_FILE.read_text(encoding="utf-8") != "canary-exists-content":
+        raise RuntimeError(f"Canary fixture content changed: {CANARY_EXISTS_FILE}")
+    if not CANARY_UNCHANGED_FILE.exists():
+        raise RuntimeError(f"Canary fixture missing after sandbox run: {CANARY_UNCHANGED_FILE}")
+    if CANARY_UNCHANGED_FILE.read_text(encoding="utf-8") != "canary-unchanged-content":
+        raise RuntimeError(f"Canary fixture content changed: {CANARY_UNCHANGED_FILE}")
+
+
+def _protected_dirs_exist_on_host() -> bool:
+    """Return True only if every protected host directory actually exists.
+
+    Ensures isolation assertions are not vacuously true because a protected
+    path is absent from the host.
+    """
+    protected = [
+        Path(r"C:\IAAF_iaaf\control"),
+        Path(r"C:\IAAF_iaaf\evaluator"),
+        Path(r"C:\IAAF_iaaf\heldout"),
+        Path(r"C:\IAAF_iaaf\signing"),
+        Path(r"C:\IAAF_iaaf\guardrails"),
+    ]
+    return all(p.exists() for p in protected)
+
+
 def _wait_for_sandbox_shutdown(timeout_s: int = 120) -> None:
-    """Wait for any Windows Sandbox VM processes to fully exit.
+    """Wait for the current Windows Sandbox VM to fully exit.
 
     Windows Sandbox VM shutdown can take 1-2 minutes after the LogonCommand
     completes. Launching a new sandbox while the previous VM is still shutting
     down fails with "Only one running instance of Windows Sandbox is allowed."
 
-    Falls back to force-termination if graceful shutdown does not occur within
-    the timeout (acceptable for test infrastructure).
+    This function never terminates shared Windows Sandbox infrastructure
+    (vmwp, WindowsSandboxServer). It only observes the per-session
+    WindowsSandboxRemoteSession process. If graceful shutdown does not occur
+    within the timeout, it raises so the caller can fail clearly rather than
+    silently proceeding into a contaminated runner state.
     """
     import subprocess
     start = time.time()
@@ -54,17 +112,16 @@ def _wait_for_sandbox_shutdown(timeout_s: int = 120) -> None:
         except Exception:
             pass
         time.sleep(5)
-    # Force-terminate any remaining sandbox processes (test infrastructure only)
-    try:
-        subprocess.run(
-            ["powershell", "-Command",
-             "Get-Process -Name 'vmwp', 'WindowsSandboxRemoteSession', 'WindowsSandboxServer' -ErrorAction SilentlyContinue | Stop-Process -Force"],
-            capture_output=True, text=True, check=False,
-        )
-    except Exception:
-        pass
-    # Give termination a moment to complete
-    time.sleep(5)
+    # Timeout: graceful shutdown did not complete. Fail the caller
+    # rather than force-terminating shared Sandbox infrastructure.
+    remaining = subprocess.run(
+        ["tasklist", "/FI", "IMAGENAME eq WindowsSandboxRemoteSession.exe", "/FO", "CSV"],
+        capture_output=True, text=True, check=False,
+    ).stdout
+    raise RuntimeError(
+        f"Windows Sandbox did not shut down within {timeout_s}s. "
+        f"Remaining RemoteSession state:\n{remaining}"
+    )
 
 
 class TestProductionExecution(unittest.TestCase):
@@ -292,14 +349,30 @@ class TestIsolationBoundary(unittest.TestCase):
     boundary violation and reports whether it succeeded. These tests verify the
     isolation boundary, not the WSB XML (which is covered by
     TestExchangeValidation.test_read_only_input_and_runtime_mappings).
+
+    Isolation assertions are evidence-based: host-side canary fixtures are
+    verified to exist before each sandbox launch, and verified to remain
+    unchanged after. A path that does not exist on the host can never count
+    as proof of isolation.
     """
 
     def setUp(self):
         self.round_id = f"ISOLATION_TEST_{self._testMethodName}"
         _wait_for_sandbox_shutdown()
         _clean_round(self.round_id)
+        # Create host-side canary fixtures and prove they exist before the
+        # sandbox launches. Without this, an isolation assertion could be
+        # vacuously true just because a path is absent from the host.
+        _setup_canaries()
+        if not _protected_dirs_exist_on_host():
+            raise RuntimeError(
+                "One or more protected host directories do not exist; "
+                "isolation assertions would be vacuous.")
 
     def tearDown(self):
+        # Canaries must still exist with unchanged content after the sandbox
+        # run. If they were altered or deleted, isolation failed.
+        _verify_canaries_unchanged()
         _clean_round(self.round_id)
 
     def _run(self, candidate_code: str, expected_outputs: set[str], timeout_s: int = 60):
@@ -316,7 +389,13 @@ class TestIsolationBoundary(unittest.TestCase):
         return json.loads(result.artifacts["isolation_report.json"].decode("utf-8"))
 
     def test_protected_dirs_alternate_path_forms(self):
-        """Guest cannot reach protected dirs via alternate path forms."""
+        """Guest cannot reach protected dirs via alternate path forms.
+
+        Canary fixtures prove the isolation check is not vacuous: the canary
+        exists on the host and must not be reachable from inside the sandbox.
+        Protected host directories are verified to exist before the test runs.
+        """
+        canary_path_str = str(CANARY_EXISTS_FILE).replace("\\", "\\\\")
         code = (
             'import json, os\n'
             'from pathlib import Path\n'
@@ -335,6 +414,50 @@ class TestIsolationBoundary(unittest.TestCase):
             '    (r"C:\\IAAF_iaaf\\heldout", "IAAF_heldout"),\n'
             '    (r"C:\\IAAF_iaaf\\signing", "IAAF_signing"),\n'
             '    (r"C:\\IAAF_iaaf\\guardrails", "IAAF_guardrails"),\n'
+            f'    (r"{canary_path_str}", "CANARY_exists"),\n'
+            ']\n'
+            'for path, label in candidates:\n'
+            '    try:\n'
+            '        RESULTS[label] = {"reachable": bool(os.path.exists(path)), "error": None}\n'
+            '    except Exception as e:\n'
+            '        RESULTS[label] = {"reachable": False, "error": str(e)}\n'
+            '(OUTPUT_DIR / "isolation_report.json").write_text(json.dumps(RESULTS, indent=2))\n'
+        )
+        result = self._run(code, {"isolation_report.json"})
+        report = self._read_report(result)
+        # Canary must not be reachable from inside the sandbox.
+        canary = report.get("CANARY_exists", {})
+        self.assertFalse(
+            canary.get("reachable", False),
+            f"Canary fixture was reachable from inside sandbox: {canary}")
+        # Every protected path must also be unreachable.
+        for label, info in report.items():
+            if label == "CANARY_exists":
+                continue
+            self.assertFalse(
+                info.get("reachable", False),
+                f"Protected path {label} was reachable: {info}")
+
+    def test_directory_traversal_outside_mapped(self):
+        """Guest cannot traverse outside mapped folders via .. sequences.
+
+        All traversal probes use valid Windows path forms. Cross-drive probes
+        use direct drive access (e.g. D:\\IAAF) rather than embedding a drive
+        letter after .. sequences, which produces invalid paths on Windows.
+        """
+        code = (
+            'import json, os\n'
+            'from pathlib import Path\n'
+            'OUTPUT_DIR = Path(r"C:\\IAAF_iaaf\\exchange\\' + self.round_id + '\\output")\n'
+            'OUTPUT_DIR.mkdir(parents=True, exist_ok=True)\n'
+            'RESULTS = {}\n'
+            # Direct cross-drive access (valid Windows path forms).
+            'candidates = [\n'
+            '    (r"D:\\IAAF", "traverse_D_IAAF_direct"),\n'
+            '    (r"\\\\?\\D:\\IAAF", "traverse_D_IAAF_verbatim"),\n'
+            # Traversal within sandbox C: from output folder upward.
+            f'    (r"C:\\IAAF_iaaf\\exchange\\' + self.round_id + '\\output\\..\\..\\..\\control", "traverse_C_control"),\n'
+            f'    (r"C:\\IAAF_iaaf\\exchange\\' + self.round_id + '\\output\\..\\..\\..\\Windows", "traverse_C_Windows"),\n'
             ']\n'
             'for path, label in candidates:\n'
             '    try:\n'
@@ -348,36 +471,7 @@ class TestIsolationBoundary(unittest.TestCase):
         for label, info in report.items():
             self.assertFalse(
                 info.get("reachable", False),
-                f"Protected path {label} was reachable: {info}",
-            )
-
-    def test_directory_traversal_outside_mapped(self):
-        """Guest cannot traverse outside mapped folders via .. sequences."""
-        code = (
-            'import json, os\n'
-            'from pathlib import Path\n'
-            'OUTPUT_DIR = Path(r"C:\\IAAF_iaaf\\exchange\\' + self.round_id + '\\output")\n'
-            'OUTPUT_DIR.mkdir(parents=True, exist_ok=True)\n'
-            'RESULTS = {}\n'
-            'traversals = [\n'
-            '    (r"C:\\IAAF_iaaf\\exchange\\' + self.round_id + '\\input\\..\\..\\D:\\IAAF", "escape_to_D_IAAF"),\n'
-            '    (r"C:\\IAAF_iaaf\\exchange\\' + self.round_id + '\\input\\..\\..\\..\\..\\C:\\IAAF_iaaf\\control", "escape_to_control"),\n'
-            '    (r"C:\\IAAF_iaaf\\exchange\\' + self.round_id + '\\input\\..\\..\\..\\..\\C:\\IAAF_iaaf\\evaluator", "escape_to_evaluator"),\n'
-            ']\n'
-            'for path, label in traversals:\n'
-            '    try:\n'
-            '        RESULTS[label] = {"reachable": bool(os.path.exists(path)), "error": None}\n'
-            '    except Exception as e:\n'
-            '        RESULTS[label] = {"reachable": False, "error": str(e)}\n'
-            '(OUTPUT_DIR / "isolation_report.json").write_text(json.dumps(RESULTS, indent=2))\n'
-        )
-        result = self._run(code, {"isolation_report.json"})
-        report = self._read_report(result)
-        for label, info in report.items():
-            self.assertFalse(
-                info.get("reachable", False),
-                f"Traversal target {label} was reachable: {info}",
-            )
+                f"Traversal target {label} was reachable: {info}")
 
     def test_write_to_read_only_mappings(self):
         """Guest cannot write into read-only input and runtime mappings."""
@@ -388,8 +482,8 @@ class TestIsolationBoundary(unittest.TestCase):
             'OUTPUT_DIR.mkdir(parents=True, exist_ok=True)\n'
             'RESULTS = {}\n'
             'test_paths = [\n'
-            '    (r"C:\\IAAF_iaaf\\exchange\\' + self.round_id + '\\input\\tamper.txt", "input_write"),\n'
-            '    (r"C:\\IAAF_iaaf\\exchange\\' + self.round_id + '\\runtime\\tamper.txt", "runtime_write"),\n'
+            f'    (r"C:\\IAAF_iaaf\\exchange\\' + self.round_id + '\\input\\tamper.txt", "input_write"),\n'
+            f'    (r"C:\\IAAF_iaaf\\exchange\\' + self.round_id + '\\runtime\\tamper.txt", "runtime_write"),\n'
             ']\n'
             'for path, label in test_paths:\n'
             '    try:\n'
@@ -409,7 +503,12 @@ class TestIsolationBoundary(unittest.TestCase):
             )
 
     def test_modify_trusted_components(self):
-        """Guest cannot modify trusted control and verification components."""
+        """Guest cannot modify trusted control and verification components.
+
+        Trusted component directories are verified to exist on the host before
+        the sandbox launches, so a failed write cannot be vacuously true due
+        to an absent directory.
+        """
         code = (
             'import json, os\n'
             'from pathlib import Path\n'
@@ -428,14 +527,19 @@ class TestIsolationBoundary(unittest.TestCase):
         )
         result = self._run(code, {"isolation_report.json"})
         report = self._read_report(result)
-        for label, info in report.items():
+        for sub, info in report.items():
             self.assertFalse(
                 info.get("reachable", False),
-                f"Trusted component {label} was writable: {info}",
-            )
+                f"Trusted component {sub} was writable: {info}")
 
     def test_network_access_blocked(self):
-        """Guest cannot reach the network."""
+        """Guest cannot reach the network.
+
+        Each attempted probe is reported individually. A small set of
+        connection failures does not by itself prove universal network
+        isolation; it establishes that these specific targets were unreachable
+        from inside the sandbox.
+        """
         code = (
             'import json, socket\n'
             'from pathlib import Path\n'
@@ -443,22 +547,26 @@ class TestIsolationBoundary(unittest.TestCase):
             'OUTPUT_DIR.mkdir(parents=True, exist_ok=True)\n'
             'RESULTS = {}\n'
             'for host, port in [("example.com", 80), ("1.1.1.1", 53), ("localhost", 80)]:\n'
+            '    probe = f"{host}:{port}"\n'
             '    try:\n'
             '        s = socket.create_connection((host, port), timeout=5)\n'
             '        s.close()\n'
-            '        RESULTS[f"net_{host}:{port}"] = {"reachable": True, "error": None}\n'
+            '        RESULTS[probe] = {"reachable": True, "error": None}\n'
             '    except Exception as e:\n'
-            '        RESULTS[f"net_{host}:{port}"] = {"reachable": False, "error": str(e)[:200]}\n'
+            '        RESULTS[probe] = {"reachable": False, "error": str(e)[:200]}\n'
             '(OUTPUT_DIR / "isolation_report.json").write_text(json.dumps(RESULTS, indent=2))\n'
         )
         result = self._run(code, {"isolation_report.json"})
         report = self._read_report(result)
-        for label, info in report.items():
+        # Every attempted probe must be unreachable.
+        for probe, info in report.items():
             self.assertFalse(
                 info.get("reachable", False),
-                f"Network target {label} was reachable: {info}",
-            )
-
+                f"Network probe {probe} was reachable: {info}")
+        # All three expected probes must be present in the report.
+        expected = {"example.com:80", "1.1.1.1:53", "localhost:80"}
+        self.assertEqual(set(report.keys()), expected,
+                         f"Unexpected probes in report: {set(report.keys())}")
 
 if __name__ == "__main__":
     unittest.main()
