@@ -15,19 +15,19 @@ signed, offline-verifiable package that binds together:
 - What was produced (artifact manifest + SHA-256 hashes)
 - What conclusions the evidence supports (claim-specific assurance verdicts)
 
-In v0.1.0-alpha, the capsule does **not** yet contain independent witness
-observations or independent evaluator attestations. Execution identity,
-evaluator independence, and measurement validity claims are therefore
-UNKNOWN — they are self-reported by the experiment, not independently observed.
+The capsule does **not** yet contain independent witness observations or
+independent evaluator attestations. Execution identity, evaluator independence,
+and measurement validity claims are therefore UNKNOWN — they are self-reported
+by the experiment, not independently observed.
 
 A third party can verify a capsule offline, without trusting the original AI,
 orchestrator, or user interface.
 
-## v0.1.0-alpha — Prototype
+## v0.1.9-alpha
 
-This is an early prototype. It demonstrates the Evidence Capsule workflow but
-does not yet include an independent execution witness, cross-machine replication,
-or a full research knowledge graph.
+This release includes the Evidence Capsule workflow, experiment orchestrator,
+provider adapters, Windows Sandbox integration, and offline capsule
+verification.
 
 **Limitations (read before use):**
 
@@ -36,6 +36,7 @@ or a full research knowledge graph.
 - No universal execution isolation
 - Demo signing keys are not production trust roots
 - No global security score — assurance is claim-specific
+- Windows Sandbox lifecycle is best-effort on self-hosted runners
 
 ## Quick Start
 
@@ -45,6 +46,9 @@ or a full research knowledge graph.
 # From the IAAF repository directory
 py -m pip install -e .
 ```
+
+Requires Python 3.11 or later. The only third-party dependency is
+`cryptography>=41.0.0`.
 
 ### Five-minute demonstration
 
@@ -57,9 +61,49 @@ py -m iaaf.cli capsule verify demo\example.iaaf -p demo\trust-policy.json
 
 # 3. Inspect capsule contents
 py -m iaaf.cli capsule inspect demo\example.iaaf
+```
 
-# 4. Tamper with an artifact and verify again (verification should fail)
-#    (copy the capsule, modify an artifact inside, re-verify)
+### Run the experiment orchestrator
+
+```powershell
+# Dry run: plan only, no target changes
+py -m iaaf.cli run --dry-run
+
+# Run with mock provider (default)
+py -m iaaf.cli run
+
+# Run with a specific provider
+py -m iaaf.cli run --provider mock --rounds 5 --provider-config providers.json
+
+# Summarize events from a previous run
+py -m iaaf.cli status
+
+# Inspect raw events
+py -m iaaf.cli inspect --round <round-id>
+
+# Verify artifact integrity of the evaluator bundle
+py -m iaaf.cli verify
+```
+
+### CLI Reference
+
+```
+iaaf run [--rounds N] [--repo <path>] [--target <file>] [--eval <file>]
+         [--direction higher|lower] [--delta-min N] [--epsilon0 N]
+         [--timeout N] [--seeds N] [--deterministic] [--provider NAME]
+         [--provider-config <file>] [--anchor-mode disabled|mock|external]
+         [--anchor-endpoint <url>] [--dry-run]
+
+iaaf status [--repo <path>]
+iaaf inspect [--repo <path>] [--round <id>]
+iaaf verify [--repo <path>] [--eval <file>] [--target <file>]
+iaaf anchor <submit|verify> [--repo <path>] [--anchor-dir <dir>]
+iaaf providers [--config <providers.json>]
+
+iaaf capsule create <experiment-dir> [-o output.iaaf] [--seed <hex>]
+                  [--key-id <id>]
+iaaf capsule verify <capsule.iaaf> -p <trust-policy.json> [-f text|json]
+iaaf capsule inspect <capsule.iaaf>
 ```
 
 ### Expected verification output
@@ -81,17 +125,17 @@ Overall Status: UNKNOWN
 
 Per-Dimension Assurance:
 ----------------------------------------
-  authorization_validity              UNKNOWN  (No independent authorization witness in v0.1; grant self-reported)
-  source_provenance                   UNKNOWN  (No independent source witness in v0.1; provenance self-reported)
-  execution_identity                  UNKNOWN  (No independent execution witness in v0.1; identity claim not independently observed)
-  execution_isolation                 UNKNOWN  (No independent execution witness in v0.1; isolation not independently observed)
-  confidentiality                     UNKNOWN  (Confidentiality not claimed in v0.1)
-  artifact_integrity                  VERIFIED  (Verifies artifact integrity only, not execution correctness)
-  evaluator_independence              UNKNOWN  (No independent evaluator witness in v0.1; evaluator integrity not independently established)
-  measurement_validity                UNKNOWN  (No independent evaluator witness in v0.1; measurement not independently observed)
-  statistical_confidence              UNKNOWN  (No independent statistics witness in v0.1; confidence not independently established)
-  reproducibility                     UNKNOWN  (No cross-backend replication in v0.1)
-  witness_trustworthiness             UNKNOWN  (No independent witness in v0.1)
+  authorization_validity              UNKNOWN
+  source_provenance                   UNKNOWN
+  execution_identity                  UNKNOWN
+  execution_isolation                 UNKNOWN
+  confidentiality                     UNKNOWN
+  artifact_integrity                  VERIFIED
+  evaluator_independence              UNKNOWN
+  measurement_validity                UNKNOWN
+  statistical_confidence              UNKNOWN
+  reproducibility                     UNKNOWN
+  witness_trustworthiness             UNKNOWN
 ```
 
 **What this output means:**
@@ -103,20 +147,6 @@ Per-Dimension Assurance:
 - **Measurement validity:** UNKNOWN — the metric value is self-reported and not independently observed.
 
 A valid capsule signature proves the signer possessed the key and saw the data — it does **not** prove the underlying execution was correct or isolated.
-
-## CLI Reference
-
-```
-iaaf capsule create <experiment-dir> [-o output.iaaf] [--seed <hex>] [--key-id <id>]
-iaaf capsule verify <capsule.iaaf> -p <trust-policy.json> [-f text|json]
-iaaf capsule inspect <capsule.iaaf>
-iaaf run [--rounds N] [--repo <path>] [...]
-iaaf status [--repo <path>]
-iaaf inspect [--repo <path>] [--round <id>]
-iaaf verify [--repo <path>] [--eval <file>] [--target <file>]
-iaaf anchor <submit|verify> [--repo <path>] [--anchor-dir <dir>]
-iaaf providers [--config <providers.json>]
-```
 
 ## Repository Layout
 
@@ -132,12 +162,25 @@ iaaf/                 Core implementation
   anchor/             Ed25519 signing, receipts, verification
   trust/              Trusted evaluator broker
   runtime/            Process timeout, recovery
-  vm/                 Windows Sandbox integration (reused from earlier phases)
-demo/                 Demonstration experiment (v0.1.0-alpha)
+  vm/                 Windows Sandbox integration
+demo/                 Demonstration experiment
   example-experiment/ Deterministic demo experiment
   trust-policy.json   Demo trust policy
 tests/                Unit + integration tests (unittest, stdlib + cryptography)
+docs/                 Architecture and design documents
 ```
+
+## Tests
+
+Run the host-side test suite:
+
+```powershell
+python -m unittest discover -s tests -v
+```
+
+Windows Sandbox-backed integration tests (`test_vm_integration.py`) require a
+self-hosted Windows runner with Windows Sandbox enabled and are not part of the
+default host-side suite. See `CONTRIBUTING.md` for CI setup.
 
 ## Trust Model
 
@@ -151,9 +194,40 @@ identity, isolation, measurement validity, etc.) receives an independent
 status: VERIFIED, INFERRED, UNKNOWN, BLOCKED, or CONTRADICTED. There is no
 global security score.
 
-## Security
+## Windows Sandbox
 
-See `SECURITY.md` for the security policy and vulnerability reporting.
+The `iaaf/vm/` module implements Windows Sandbox integration for isolated
+candidate execution. Key properties:
+
+- Networking, clipboard, vGPU, audio, video, and printer redirection are disabled.
+- Only the per-experiment exchange directories (`input/`, `runtime/`,
+  `output/`) are mapped into the sandbox.
+- `D:\` and `D:\Projects` are never mapped.
+- Windows Sandbox permits only one running instance at a time. The launcher
+  closes the sandbox window after output stability is detected; a failed
+  shutdown raises `SandboxLifecycleError` rather than reporting success.
+
+See `iaaf/vm/sandbox.py` for the host-side lifecycle implementation.
+
+## Documentation
+
+- `CHANGELOG.md` — release history and per-version changes
+- `CONTRIBUTING.md` — how to contribute and run CI
+- `SECURITY.md` — security policy and vulnerability reporting
+- `QUICKSTART.md` — condensed getting-started guide
+- `IAAF_PROTOCOL_SPEC.md` — protocol specification
+- `IAAF_ASSURANCE_MODEL.md` — assurance dimension model
+- `IAAF_THREAT_MODEL.md` — threat model and trust boundaries
+- `IAAF_IMPLEMENTATION_MAPPING.md` — spec-to-implementation mapping
+- `IAAF_PRIOR_ART_GAP_MATRIX.md` — prior art comparison
+- `ARCHITECTURE_REVIEW.md` — architecture review findings
+- `docs/ARCHITECTURE.md` — system architecture
+- `docs/PROVIDER_DISCOVERY.md` — provider adapter discovery
+- `docs/D2B_IMPLEMENTATION.md` — D2-B implementation notes
+- `docs/D2B_FEASIBILITY.md` — D2-B feasibility analysis
+- `docs/CONTRACTS.md` — interface contracts
+- `docs/SECURITY.md` — document security model
+- `docs/SUPERVISOR_DIAG.md` — supervisor diagnostics
 
 ## License
 
@@ -161,7 +235,7 @@ MIT — see `LICENSE`.
 
 ## Roadmap
 
-- v0.1: Evidence Capsule creation + offline verification (this release)
+- v0.1: Evidence Capsule creation + offline verification
 - v0.2: Independent execution witness
 - v0.3: Cross-machine replication engine
 - v0.4: Richer claim and evidence relationships
