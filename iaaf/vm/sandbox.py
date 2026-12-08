@@ -312,162 +312,253 @@ def launch(wsb_path: Path, timeout_s: int = 300, expected_outputs: set[str] | No
         f"Sandbox did not produce expected outputs within {timeout_s}s timeout")
 
 
-def _tasklist_header_valid(header: str) -> bool:
-    """Return True if the tasklist CSV header matches the expected columns exactly."""
-    import csv
-    import io
-    reader = csv.reader(io.StringIO(header))
-    rows = list(reader)
-    if len(rows) != 1:
-        return False
-    cols = [c.strip().strip('"').lower() for c in rows[0]]
-    expected = ["image name", "pid", "session name", "session#", "mem usage"]
-    return cols == expected
+def _run_process_query() -> subprocess.CompletedProcess:
+    """Query the sandbox session process and return the raw subprocess result.
 
+    Uses a structured PowerShell pipeline that always serializes a JSON
+    object containing an explicit ``count`` and an explicit ``processes``
+    array. This is required because the two naive alternatives are
+    ambiguous on a no-match result:
 
-def _tasklist_has_active_session(stdout: str) -> bool:
-    """Parse tasklist CSV output and return True if an active session exists.
+    - A filtered ``tasklist /FI ... /FO CSV`` emits
+      ``INFO: No tasks are running which match the specified criteria.``
+      on no-match instead of parseable CSV. That message is
+      indistinguishable from an inspection failure and previously caused
+      an idle or successfully closed sandbox to be misreported as a
+      shutdown failure.
+    - ``ConvertTo-Json`` without an explicit array wrapper emits *empty*
+      output for an empty pipeline (and a bare object rather than an
+      array for a single match), so the idle state is again ambiguous.
+      ``ConvertTo-Json -AsArray`` is not available in Windows
+      PowerShell 5.1, the version present on supported hosts.
 
-    Raises RuntimeError on inspection failure (empty output, malformed CSV,
-    unexpected header, invalid column count, non-numeric or non-positive PID).
-    Header-only CSV (no data rows) returns False, representing zero matching
-    processes.
+    Envelope form (always valid, never empty)::
 
-    Every data row is validated before a match result is returned; a matching
-    row never short-circuits validation of the remaining rows.
-    """
-    import csv
-    import io
+        {"count": 0, "processes": []}
+        {"count": 1, "processes": [{"name": "...", "pid": 1234}]}
 
-    if not stdout or not stdout.strip():
-        raise RuntimeError(
-            "tasklist returned empty output; cannot determine process state"
-        )
-
-    reader = csv.reader(io.StringIO(stdout))
-    rows = list(reader)
-
-    if len(rows) < 1:
-        raise RuntimeError(
-            "tasklist returned no parseable rows; cannot determine process state"
-        )
-
-    header = rows[0]
-    if not _tasklist_header_valid(",".join(header)):
-        raise RuntimeError(
-            f"tasklist CSV header is unexpected: {header!r}; "
-            f"cannot determine process state"
-        )
-
-    # Header-only output: zero matching processes.
-    if len(rows) == 1:
-        return False
-
-    # Validate ALL data rows before determining match status.
-    found_match = False
-    for row in rows[1:]:
-        if len(row) != 5:
-            raise RuntimeError(
-                f"tasklist row has wrong column count ({len(row)} != 5): "
-                f"{row!r}; cannot determine process state"
-            )
-        image_name = row[0].strip().strip('"')
-        pid_str = row[1].strip().strip('"')
-        try:
-            pid = int(pid_str)
-        except ValueError:
-            raise RuntimeError(
-                f"tasklist row has non-numeric PID: {row!r}; "
-                f"cannot determine process state"
-            )
-        if pid <= 0:
-            raise RuntimeError(
-                f"tasklist row has non-positive PID: {row!r}; "
-                f"cannot determine process state"
-            )
-        # Exact, case-insensitive image name match (not substring containment).
-        if image_name.lower() == "windowssandboxremotesession.exe":
-            found_match = True
-
-    return found_match
-
-
-def _run_tasklist_filter() -> subprocess.CompletedProcess:
-    """Run tasklist filtered to WindowsSandboxRemoteSession and return the result.
-
-    The subprocess return code is always available to the caller for
-    interpretation before any output is parsed. Never raises on process
-    inspection failure itself — that is handled by the caller.
+    The subprocess return code is preserved for the caller to interpret
+    before any output is parsed. This never raises on its own; subprocess
+    failures are handled by the caller.
     """
     import subprocess
     return subprocess.run(
-        ["tasklist", "/FI", "IMAGENAME eq WindowsSandboxRemoteSession.exe", "/FO", "CSV"],
+        [
+            "powershell", "-NoProfile", "-NonInteractive", "-Command",
+            "$ErrorActionPreference = 'Stop'; "
+            "$procs = @(Get-Process -Name 'WindowsSandboxRemoteSession' "
+            "-ErrorAction SilentlyContinue); "
+            "[pscustomobject]@{ "
+            "  count = $procs.Count; "
+            "  processes = @($procs | ForEach-Object { "
+            "      [pscustomobject]@{ name = $_.ProcessName; pid = $_.Id } }) "
+            "} | ConvertTo-Json -Depth 4 -Compress",
+        ],
         capture_output=True, text=True, check=False,
     )
+
+
+def _session_process_running(out: subprocess.CompletedProcess) -> bool:
+    """Interpret a process-query envelope result.
+
+    Returns True only when the serialized list contains
+    ``WindowsSandboxRemoteSession`` with a valid, positive process ID.
+    A genuinely empty list (``count`` 0) means no session process exists.
+
+    Raises RuntimeError on inspection failure: nonzero exit code, empty
+    output, malformed JSON, unexpected JSON shape, non-object entries,
+    missing or invalid required fields, non-numeric or non-positive PIDs,
+    a ``processes`` value that is not a list, or a count that disagrees
+    with the serialized list length.
+
+    This raises rather than returning False, because a False return value
+    would be indistinguishable from a genuine idle state and could
+    silently turn an inspection error into a reported successful shutdown.
+    """
+    if out.returncode != 0:
+        raise RuntimeError(
+            f"process query failed (returncode={out.returncode}); "
+            f"cannot determine Sandbox runner state"
+        )
+
+    stdout = out.stdout
+    if not stdout or not stdout.strip():
+        raise RuntimeError(
+            "process query returned empty output; cannot determine Sandbox runner state"
+        )
+
+    import json
+    try:
+        data = json.loads(stdout)
+    except json.JSONDecodeError as e:
+        raise RuntimeError(
+            f"process query output is not valid JSON: {e}; "
+            f"cannot determine Sandbox runner state"
+        ) from e
+
+    if not isinstance(data, dict):
+        raise RuntimeError(
+            f"unexpected process query JSON shape: {type(data).__name__}; "
+            f"cannot determine Sandbox runner state"
+        )
+
+    # Required envelope fields.
+    if "count" not in data or "processes" not in data:
+        raise RuntimeError(
+            f"process query JSON missing required envelope fields: {data!r}; "
+            f"cannot determine Sandbox runner state"
+        )
+
+    reported_count = data["count"]
+    processes = data["processes"]
+
+    if processes is None:
+        # An explicit JSON null is not a valid process list.
+        raise RuntimeError(
+            "process query 'processes' is null; cannot determine Sandbox runner state"
+        )
+
+    if not isinstance(processes, list):
+        raise RuntimeError(
+            f"process query 'processes' is not a list: "
+            f"{type(processes).__name__}; cannot determine Sandbox runner state"
+        )
+
+    try:
+        count_int = int(reported_count)
+    except (ValueError, TypeError):
+        raise RuntimeError(
+            f"process query 'count' is not numeric: {reported_count!r}; "
+            f"cannot determine Sandbox runner state"
+        ) from None
+
+    if count_int != len(processes):
+        raise RuntimeError(
+            f"process query count mismatch (count={count_int!r}, "
+            f"len(processes)={len(processes)}); cannot determine Sandbox runner state"
+        )
+
+    # Validate every record before returning a match result. A matching
+    # record never short-circuits validation of the remaining records.
+    found_target = False
+    for item in processes:
+        if not isinstance(item, dict):
+            raise RuntimeError(
+                f"unexpected process query record: {item!r}; "
+                f"cannot determine Sandbox runner state"
+            )
+        process_name = item.get("name")
+        pid = item.get("pid")
+        if process_name is None or pid is None:
+            raise RuntimeError(
+                f"process query record missing required fields: {item!r}; "
+                f"cannot determine Sandbox runner state"
+            )
+        if not isinstance(process_name, str) or not process_name.strip():
+            raise RuntimeError(
+                f"process query record has invalid name: {item!r}; "
+                f"cannot determine Sandbox runner state"
+            )
+        try:
+            pid_int = int(pid)
+        except (ValueError, TypeError):
+            raise RuntimeError(
+                f"process query record has non-numeric PID: {item!r}; "
+                f"cannot determine Sandbox runner state"
+            ) from None
+        if pid_int <= 0:
+            raise RuntimeError(
+                f"process query record has non-positive PID: {item!r}; "
+                f"cannot determine Sandbox runner state"
+            )
+        # Exact, case-insensitive process-name match. Never substring
+        # containment: 'WindowsSandboxRemoteSessionHelper' must not match.
+        if process_name.strip().lower() == "windowssandboxremotesession":
+            found_target = True
+
+    return found_target
 
 
 def _close_sandbox_window() -> bool:
     """Gracefully close the Windows Sandbox window so the VM shuts down.
 
     Sends WM_CLOSE via PowerShell CloseMainWindow to the
-    WindowsSandboxRemoteSession process and waits for it to exit.
+    ``WindowsSandboxRemoteSession`` process and waits for it to exit.
 
-    Windows Sandbox permits only one running instance at a time, so targeting
-    WindowsSandboxRemoteSession effectively closes the experiment's own sandbox.
-    Shared processes such as WindowsSandboxServer are never targeted or
-    terminated. Hyper-V and WSL2 processes (vmwp.exe without an associated
-    sandbox window) are not matched by name and are left untouched.
+    Windows Sandbox permits only one running instance at a time, so
+    targeting ``WindowsSandboxRemoteSession`` effectively closes the
+    experiment's own sandbox. Shared processes such as
+    ``WindowsSandboxServer`` and the ``vmwp.exe`` host VM worker are never
+    matched by name, never targeted, and never force-terminated: this
+    function only ever requests a graceful window close on the single
+    session process.
 
-    Process inspection failures are never interpreted as successful shutdown.
-    If process state cannot be determined, the function returns False so the
-    caller can fail clearly.
+    Detection semantics:
+    - An initial idle state (target genuinely absent) returns True: there
+      is nothing running, so there is nothing to close.
+    - After requesting the close, a poll that no longer observes the
+      target returns True: the session process exited.
+
+    Failure semantics (fail closed):
+    - A genuinely inconclusive process inspection — nonzero exit code,
+      empty output, malformed JSON, unexpected shape, invalid PIDs, or a
+      subprocess exception — never returns success during initial
+      detection.
 
     Returns:
-        True if the sandbox process exited within the bounded wait, False
-        otherwise (diagnostics are printed to stderr).
+        True if the sandbox process is absent or exited within the
+        bounded wait. False if the process state could not be determined,
+        if the process remained active through the bounded wait, or if a
+        polling exception means the outcome is unknown (diagnostics are
+        printed to stderr).
+
+    Notes:
+    - Initial detection and polling use ``_session_process_running()``,
+      which raises on malformed input. An exception during initial
+      detection returns False (fail closed), but during polling an
+      unknown outcome also returns False, since claiming success after
+      an inspection failure would be exactly the bug this guards
+      against.
     """
-    import subprocess
 
-    def _is_running(out: subprocess.CompletedProcess) -> bool:
-        """Interpret a tasklist result; raise RuntimeError on inspection failure."""
-        if out.returncode != 0:
-            raise RuntimeError(
-                f"tasklist process inspection failed (returncode={out.returncode}); "
-                f"cannot determine Sandbox runner state."
-            )
-        if not out.stdout or not out.stdout.strip():
-            raise RuntimeError(
-                "tasklist returned empty output; cannot determine Sandbox runner state."
-            )
-        return _tasklist_has_active_session(out.stdout)
-
-    # Initial detection
+    # Initial detection: an absent process is a genuine idle state and
+    # returns success. An inconclusive result fails closed.
     try:
-        out = _run_tasklist_filter()
-        if not _is_running(out):
-            return True  # nothing running; nothing to close
+        out = _run_process_query()
+        running = _session_process_running(out)
     except Exception:
-        return False  # cannot determine state; fail closed
+        return False
+    if not running:
+        return True  # nothing running; nothing to close
 
-    # Request graceful shutdown via CloseMainWindow.
+    # Request graceful shutdown. Only the single-session
+    # WindowsSandboxRemoteSession process is targeted; never vmwp.exe,
+    # WindowsSandboxServer, or any other shared infrastructure.
     try:
         subprocess.run(
             ["powershell", "-Command",
-             "Get-Process -Name 'WindowsSandboxRemoteSession' -ErrorAction SilentlyContinue | ForEach-Object { $_.CloseMainWindow() }"],
+             "Get-Process -Name 'WindowsSandboxRemoteSession' -ErrorAction SilentlyContinue | "
+             "ForEach-Object { $_.CloseMainWindow() }"],
             capture_output=True, text=True, check=False,
         )
     except Exception:
+        # A failure to request the close does not mean the session is
+        # gone; fall through to polling, which is fail-closed.
         pass
 
-    # Wait for the sandbox process to exit (bounded)
+    # Poll for the session process to exit (bounded).
     start = time.time()
     while time.time() - start < 30:
         try:
-            out = _run_tasklist_filter()
-            if not _is_running(out):
-                return True
-        except RuntimeError:
+            out = _run_process_query()
+            running = _session_process_running(out)
+        except Exception:
+            # Inspection became inconclusive after the close was
+            # requested. The actual process state is unknown, so the
+            # outcome must not be reported as a successful shutdown.
             return False
+        if not running:
+            return True  # session process exited; shutdown confirmed
         time.sleep(2)
 
     import sys

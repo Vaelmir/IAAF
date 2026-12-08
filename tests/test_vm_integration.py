@@ -23,9 +23,11 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+import subprocess
+
 from iaaf.vm.exchange import Exchange, ExchangeError
 from iaaf.vm.launcher import VmLauncher
-from iaaf.vm.sandbox import SandboxConfig, _tasklist_has_active_session, _tasklist_header_valid, _close_sandbox_window
+from iaaf.vm.sandbox import SandboxConfig, _close_sandbox_window, _run_process_query, _session_process_running
 
 # Host-side roots for regression tests. These are module-level so tests can
 # patch them to temporary directories for portability (Ubuntu CI runs where
@@ -857,302 +859,369 @@ class TestCanaryFixtureRegression(unittest.TestCase):
 
 
 class TestTasklistParsingRegression(unittest.TestCase):
-    """Host-side regression tests for tasklist CSV process-state parsing.
+    """Host-side regression tests for Sandbox session-process inspection.
 
-    All tests import the production helpers from "iaaf.vm.sandbox" directly.
-    No second implementation of the parser is maintained inside this test module.
-    These tests never launch or terminate a real Windows Sandbox process.
+    These tests exercise the production helpers ``_run_process_query()``
+    and ``_session_process_running()`` in ``iaaf.vm.sandbox`` directly, plus
+    the production shutdown path ``_close_sandbox_window()``.
+
+    All fixtures reproduce the exact envelope produced by the real
+    PowerShell query on a supported host::
+
+        {"count":0,"processes":[]}
+        {"count":1,"processes":[{"name":"WindowsSandboxRemoteSession","pid":1234}]}
+
+    No test launches, terminates, or otherwise touches a real Windows
+    Sandbox process. All subprocess calls are mocked.
     """
 
     # ------------------------------------------------------------------
-    # _tasklist_header_valid
+    # Envelope constants (real command output shapes)
     # ------------------------------------------------------------------
 
-    def test_tasklist_header_valid_exact_match(self):
-        """Exact valid header returns True."""
-        self.assertTrue(
-            _tasklist_header_valid(
-                '"Image Name","PID","Session Name","Session#","Mem Usage"'
-            )
-        )
+    # Genuine idle state: explicit count 0 and an empty array. This is the
+    # representation of an absent session process, NOT an inspection failure.
+    ENVELOPE_IDLE = '{"count":0,"processes":[]}'
 
-    def test_tasklist_header_unexpected_columns(self):
-        """Header with unexpected column names returns False."""
-        self.assertFalse(_tasklist_header_valid('"Name","Id","Status"'))
+    # Active session process.
+    ENVELOPE_ACTIVE = (
+        '{"count":1,"processes":['
+        '{"name":"WindowsSandboxRemoteSession","pid":1234}]}'
+    )
 
-    def test_tasklist_header_reordered_columns(self):
-        """Reordered header columns return False (exact order required)."""
-        self.assertFalse(
-            _tasklist_header_valid(
-                '"PID","Image Name","Session Name","Session#","Mem Usage"'
-            )
-        )
+    # Case-insensitive exact match.
+    ENVELOPE_ACTIVE_UPPER = (
+        '{"count":1,"processes":['
+        '{"name":"WINDOWSSANDBOXREMOTESESSION","pid":4321}]}'
+    )
 
-    def test_tasklist_header_additional_column(self):
-        """Header with an additional column returns False."""
-        self.assertFalse(
-            _tasklist_header_valid(
-                '"Image Name","PID","Session Name","Session#","Mem Usage","Extra"'
-            )
-        )
+    # Similar but non-identical name must NOT match (substring guard).
+    ENVELOPE_SIMILAR_NAME = (
+        '{"count":1,"processes":['
+        '{"name":"WindowsSandboxRemoteSessionHelper","pid":5555}]}'
+    )
 
-    def test_tasklist_header_missing_column(self):
-        """Header missing a column returns False."""
-        self.assertFalse(
-            _tasklist_header_valid(
-                '"Image Name","PID","Session Name","Mem Usage"'
-            )
-        )
+    # Valid unrelated process present; target absent.
+    ENVELOPE_UNRELATED = (
+        '{"count":2,"processes":['
+        '{"name":"explorer","pid":2048},'
+        '{"name":"dwm","pid":2049}]}'
+    )
 
-    def test_tasklist_header_empty(self):
-        """Empty header string returns False."""
-        self.assertFalse(_tasklist_header_valid(""))
+    # Matching valid row followed by a malformed record: every record is
+    # validated, so this must fail closed rather than short-circuit.
+    ENVELOPE_MATCH_THEN_MALFORMED = (
+        '{"count":2,"processes":['
+        '{"name":"WindowsSandboxRemoteSession","pid":1234},'
+        '{"name":"explorer"}]}'
+    )
+
+    # Malformed record followed by a matching record: also fail closed.
+    ENVELOPE_MALFORMED_THEN_MATCH = (
+        '{"count":2,"processes":['
+        '{"name":"explorer","pid":"not-a-pid"},'
+        '{"name":"WindowsSandboxRemoteSession","pid":1234}]}'
+    )
+
+    # Non-positive PID in an otherwise valid record.
+    ENVELOPE_ZERO_PID = (
+        '{"count":1,"processes":['
+        '{"name":"WindowsSandboxRemoteSession","pid":0}]}'
+    )
+
+    ENVELOPE_NEGATIVE_PID = (
+        '{"count":1,"processes":['
+        '{"name":"WindowsSandboxRemoteSession","pid":-5}]}'
+    )
+
+    # Count field disagrees with the serialized list length.
+    ENVELOPE_COUNT_MISMATCH = (
+        '{"count":3,"processes":['
+        '{"name":"explorer","pid":2048}]}'
+    )
 
     # ------------------------------------------------------------------
-    # _tasklist_has_active_session — parsing behavior
+    # Helpers
     # ------------------------------------------------------------------
 
-    def test_tasklist_has_active_session_header_only_no_match(self):
-        """Header-only CSV represents zero matching processes (returns False)."""
-        stdout = '"Image Name","PID","Session Name","Session#","Mem Usage"\n'
-        self.assertFalse(_tasklist_has_active_session(stdout))
-
-    def test_tasklist_has_active_session_match(self):
-        """Valid matching process returns True."""
-        stdout = (
-            '"Image Name","PID","Session Name","Session#","Mem Usage"\n'
-            '"WindowsSandboxRemoteSession.exe","1234","Console","1","50,000 K"\n'
+    def _completed(self, returncode=0, stdout="", stderr=""):
+        """Build a fake CompletedProcess with the given fields."""
+        return subprocess.CompletedProcess(
+            args=["powershell"], returncode=returncode,
+            stdout=stdout, stderr=stderr,
         )
-        self.assertTrue(_tasklist_has_active_session(stdout))
 
-    def test_tasklist_has_active_session_case_insensitive_exact_match(self):
-        """Case-insensitive exact image name match returns True."""
-        stdout = (
-            '"Image Name","PID","Session Name","Session#","Mem Usage"\n'
-            '"WINDOWSSANDBOXREMOTESESSION.EXE","1234","Console","1","50,000 K"\n'
-        )
-        self.assertTrue(_tasklist_has_active_session(stdout))
+    def _workdir_root(self):
+        return Path(__file__).resolve().parent.parent
 
-    def test_tasklist_has_active_session_similar_name_no_match(self):
-        """Similar but non-identical process name does not match."""
-        stdout = (
-            '"Image Name","PID","Session Name","Session#","Mem Usage"\n'
-            '"WindowsSandboxRemoteSessionHelper.exe","1234","Console","1","50,000 K"\n'
-        )
-        self.assertFalse(_tasklist_has_active_session(stdout))
+    # ------------------------------------------------------------------
+    # _session_process_running — parsing behavior
+    # ------------------------------------------------------------------
 
-    def test_tasklist_has_active_session_valid_unrelated_process(self):
-        """Valid unrelated process returns False (no match)."""
-        stdout = (
-            '"Image Name","PID","Session Name","Session#","Mem Usage"\n'
-            '"explorer.exe","1234","Console","1","50,000 K"\n'
-        )
-        self.assertFalse(_tasklist_has_active_session(stdout))
+    def test_idle_envelope_reports_not_running(self):
+        """Explicit idle envelope means target absent (not a failure)."""
+        out = self._completed(returncode=0, stdout=self.ENVELOPE_IDLE)
+        self.assertFalse(_session_process_running(out))
 
-    def test_tasklist_has_active_session_too_few_columns_raises(self):
-        """Row with too few columns raises RuntimeError (fail closed)."""
-        stdout = (
-            '"Image Name","PID","Session Name","Session#","Mem Usage"\n'
-            '"WindowsSandboxRemoteSession.exe","1234"\n'
+    def test_active_envelope_reports_running(self):
+        """Envelope containing the target reports it as running."""
+        out = self._completed(returncode=0, stdout=self.ENVELOPE_ACTIVE)
+        self.assertTrue(_session_process_running(out))
+
+    def test_active_envelope_case_insensitive_exact_match(self):
+        """Process-name match is exact and case-insensitive."""
+        out = self._completed(returncode=0, stdout=self.ENVELOPE_ACTIVE_UPPER)
+        self.assertTrue(_session_process_running(out))
+
+    def test_similar_process_name_does_not_match(self):
+        """A near-miss process name must not be treated as the target."""
+        out = self._completed(returncode=0, stdout=self.ENVELOPE_SIMILAR_NAME)
+        self.assertFalse(_session_process_running(out))
+
+    def test_valid_unrelated_process_list_reports_not_running(self):
+        """A valid list of unrelated processes means the target is absent."""
+        out = self._completed(returncode=0, stdout=self.ENVELOPE_UNRELATED)
+        self.assertFalse(_session_process_running(out))
+
+    def test_match_then_malformed_record_fails_closed(self):
+        """Matching record followed by malformed record fails closed."""
+        out = self._completed(returncode=0, stdout=self.ENVELOPE_MATCH_THEN_MALFORMED)
+        with self.assertRaises(RuntimeError):
+            _session_process_running(out)
+
+    def test_malformed_then_match_record_fails_closed(self):
+        """Malformed record followed by matching record fails closed."""
+        out = self._completed(returncode=0, stdout=self.ENVELOPE_MALFORMED_THEN_MATCH)
+        with self.assertRaises(RuntimeError):
+            _session_process_running(out)
+
+    def test_zero_pid_fails_closed(self):
+        """A non-positive PID is an inspection failure."""
+        out = self._completed(returncode=0, stdout=self.ENVELOPE_ZERO_PID)
+        with self.assertRaises(RuntimeError):
+            _session_process_running(out)
+
+    def test_negative_pid_fails_closed(self):
+        """A negative PID is an inspection failure."""
+        out = self._completed(returncode=0, stdout=self.ENVELOPE_NEGATIVE_PID)
+        with self.assertRaises(RuntimeError):
+            _session_process_running(out)
+
+    def test_count_mismatch_fails_closed(self):
+        """A count that disagrees with the record list fails closed."""
+        out = self._completed(returncode=0, stdout=self.ENVELOPE_COUNT_MISMATCH)
+        with self.assertRaises(RuntimeError):
+            _session_process_running(out)
+
+    def test_empty_output_fails_closed(self):
+        """Empty output is an inspection failure, not an idle signal."""
+        out = self._completed(returncode=0, stdout="")
+        with self.assertRaises(RuntimeError):
+            _session_process_running(out)
+
+    def test_whitespace_output_fails_closed(self):
+        """Whitespace-only output is an inspection failure."""
+        out = self._completed(returncode=0, stdout="   \n")
+        with self.assertRaises(RuntimeError):
+            _session_process_running(out)
+
+    def test_malformed_json_fails_closed(self):
+        """Non-JSON output fails closed."""
+        out = self._completed(
+            returncode=0,
+            stdout="INFO: No tasks are running which match the specified criteria.\n",
         )
         with self.assertRaises(RuntimeError):
-            _tasklist_has_active_session(stdout)
+            _session_process_running(out)
 
-    def test_tasklist_has_active_session_too_many_columns_raises(self):
-        """Row with too many columns raises RuntimeError (fail closed)."""
-        stdout = (
-            '"Image Name","PID","Session Name","Session#","Mem Usage"\n'
-            '"WindowsSandboxRemoteSession.exe","1234","Console","1","50,000 K","extra"\n'
-        )
+    def test_json_array_shape_fails_closed(self):
+        """A JSON array instead of the envelope object fails closed."""
+        out = self._completed(returncode=0, stdout='[{"name":"x","pid":1}]')
         with self.assertRaises(RuntimeError):
-            _tasklist_has_active_session(stdout)
+            _session_process_running(out)
 
-    def test_tasklist_has_active_session_non_numeric_pid_raises(self):
-        """Row with non-numeric PID raises RuntimeError (fail closed)."""
-        stdout = (
-            '"Image Name","PID","Session Name","Session#","Mem Usage"\n'
-            '"WindowsSandboxRemoteSession.exe","not-a-pid","Console","1","50,000 K"\n'
-        )
+    def test_null_processes_fails_closed(self):
+        """An explicit JSON null processes list fails closed."""
+        out = self._completed(returncode=0, stdout='{"count":0,"processes":null}')
         with self.assertRaises(RuntimeError):
-            _tasklist_has_active_session(stdout)
+            _session_process_running(out)
 
-    def test_tasklist_has_active_session_zero_pid_raises(self):
-        """Row with zero PID raises RuntimeError (fail closed)."""
-        stdout = (
-            '"Image Name","PID","Session Name","Session#","Mem Usage"\n'
-            '"WindowsSandboxRemoteSession.exe","0","Console","1","50,000 K"\n'
-        )
-        with self.assertRaises(RuntimeError):
-            _tasklist_has_active_session(stdout)
-
-    def test_tasklist_has_active_session_negative_pid_raises(self):
-        """Row with negative PID raises RuntimeError (fail closed)."""
-        stdout = (
-            '"Image Name","PID","Session Name","Session#","Mem Usage"\n'
-            '"WindowsSandboxRemoteSession.exe","-1","Console","1","50,000 K"\n'
-        )
-        with self.assertRaises(RuntimeError):
-            _tasklist_has_active_session(stdout)
-
-    def test_tasklist_has_active_session_empty_output_raises(self):
-        """Empty tasklist output raises RuntimeError (fail closed)."""
-        with self.assertRaises(RuntimeError):
-            _tasklist_has_active_session("")
-
-    def test_tasklist_has_active_session_non_csv_garbage_raises(self):
-        """Non-CSV garbage output raises RuntimeError (fail closed)."""
-        stdout = 'INFO: No tasks are running which match the specified criteria.\n'
-        with self.assertRaises(RuntimeError):
-            _tasklist_has_active_session(stdout)
-
-    def test_tasklist_has_active_session_matching_row_then_malformed_row_raises(self):
-        """A matching valid row followed by a malformed row raises (no short-circuit)."""
-        stdout = (
-            '"Image Name","PID","Session Name","Session#","Mem Usage"\n'
-            '"WindowsSandboxRemoteSession.exe","1234","Console","1","50,000 K"\n'
-            '"explorer.exe","5678"\n'
-        )
-        with self.assertRaises(RuntimeError):
-            _tasklist_has_active_session(stdout)
-
-    def test_tasklist_has_active_session_malformed_row_then_matching_row_raises(self):
-        """A malformed row followed by a matching row raises (all rows validated)."""
-        stdout = (
-            '"Image Name","PID","Session Name","Session#","Mem Usage"\n'
-            '"explorer.exe","5678"\n'
-            '"WindowsSandboxRemoteSession.exe","1234","Console","1","50,000 K"\n'
-        )
-        with self.assertRaises(RuntimeError):
-            _tasklist_has_active_session(stdout)
+    def test_nonzero_return_code_fails_closed(self):
+        """A nonzero query return code is an inspection failure."""
+        out = self._completed(returncode=1, stdout="", stderr="command not found")
+        with self.assertRaises(RuntimeError) as ctx:
+            _session_process_running(out)
+        self.assertIn("returncode=1", str(ctx.exception))
 
     # ------------------------------------------------------------------
     # _close_sandbox_window — shutdown behavior (mocks only)
     # ------------------------------------------------------------------
 
-    def test_close_sandbox_window_idle_state(self):
-        """Already-idle state (no process running) returns True."""
+    def test_close_sandbox_window_idle_initial_state(self):
+        """An already-idle sandbox is reported as a successful close."""
         from unittest.mock import patch
 
-        tasklist_out = (
-            '"Image Name","PID","Session Name","Session#","Mem Usage"\n'
-        )
-        with patch("iaaf.vm.sandbox.subprocess.run") as mock_run:
-            mock_run.return_value.returncode = 0
-            mock_run.return_value.stdout = tasklist_out
-            mock_run.return_value.stderr = ""
-            self.assertTrue(_close_sandbox_window())
-            # tasklist called at least once; CloseMainWindow never needed
-            self.assertEqual(mock_run.call_count, 1)
+        with patch("iaaf.vm.sandbox._run_process_query") as mock_query:
+            mock_query.return_value = self._completed(
+                returncode=0, stdout=self.ENVELOPE_IDLE)
+            with patch("iaaf.vm.sandbox.subprocess.run") as mock_run:
+                result = _close_sandbox_window()
+                self.assertTrue(result)
+                # No process to close, so CloseMainWindow must not be sent.
+                self.assertEqual(mock_run.call_count, 0)
+                # Exactly one inspection was performed.
+                self.assertEqual(mock_query.call_count, 1)
 
-    def test_close_sandbox_window_graceful_shutdown_after_detection(self):
-        """Process detected, CloseMainWindow called, then process exits → True."""
+    def test_close_sandbox_window_graceful_shutdown_after_close(self):
+        """A detected process that exits after CloseMainWindow -> True."""
         import subprocess
         from unittest.mock import patch
 
-        active = (
-            '"Image Name","PID","Session Name","Session#","Mem Usage"\n'
-            '"WindowsSandboxRemoteSession.exe","1234","Console","1","50,000 K"\n'
-        )
-        idle = (
-            '"Image Name","PID","Session Name","Session#","Mem Usage"\n'
-        )
-        # detection=active, CloseMainWindow=anything, poll=idle
-        calls = iter([active, "powershell close window", idle])
+        responses = [
+            self._completed(returncode=0, stdout=self.ENVELOPE_ACTIVE),
+            "close-main-window-placeholder",
+            self._completed(returncode=0, stdout=self.ENVELOPE_IDLE),
+        ]
+        calls = iter(responses)
 
-        with patch("iaaf.vm.sandbox.subprocess.run") as mock_run:
-            def _side_effect(*args, **kwargs):
-                result = subprocess.CompletedProcess(args, 0, "", "")
-                result.stdout = next(calls)
-                return result
+        def _side_effect(*args, **kwargs):
+            value = next(calls)
+            if isinstance(value, str):
+                return subprocess.CompletedProcess(args, 0, value, "")
+            return value
 
-            mock_run.side_effect = _side_effect
-            self.assertTrue(_close_sandbox_window())
-            # tasklist for detection + CloseMainWindow + tasklist for polling
-            self.assertGreaterEqual(mock_run.call_count, 3)
+        with patch("iaaf.vm.sandbox._run_process_query") as mock_query:
+            mock_query.side_effect = _side_effect
+            with patch("iaaf.vm.sandbox.subprocess.run") as mock_run:
+                mock_run.side_effect = _side_effect
+                result = _close_sandbox_window()
+                self.assertTrue(result)
 
-    def test_close_sandbox_window_timeout_while_process_active(self):
-        """Process remains active throughout bounded wait → False."""
+    def test_close_sandbox_window_timeout_while_active(self):
+        """A process that never exits -> False with a warning."""
         from unittest.mock import patch
 
-        active = (
-            '"Image Name","PID","Session Name","Session#","Mem Usage"\n'
-            '"WindowsSandboxRemoteSession.exe","1234","Console","1","50,000 K"\n'
-        )
-        with patch("iaaf.vm.sandbox.subprocess.run") as mock_run, \
-             patch("iaaf.vm.sandbox.time.sleep"):
-            mock_run.return_value.returncode = 0
-            mock_run.return_value.stdout = active
-            mock_run.return_value.stderr = ""
-            self.assertFalse(_close_sandbox_window())
+        with patch("iaaf.vm.sandbox._run_process_query") as mock_query:
+            mock_query.return_value = self._completed(
+                returncode=0, stdout=self.ENVELOPE_ACTIVE)
+            with patch("iaaf.vm.sandbox.subprocess.run"):
+                with patch("iaaf.vm.sandbox.time.sleep") as mock_sleep:
+                    result = _close_sandbox_window()
+                    self.assertFalse(result)
+                    self.assertTrue(mock_sleep.called)
 
-    def test_close_sandbox_window_nonzero_returncode_fails_closed(self):
-        """Nonzero tasklist return code → False (fail closed, not success)."""
+    def test_close_sandbox_window_nonzero_return_code_initially(self):
+        """Nonzero return code during initial detection fails closed."""
         from unittest.mock import patch
 
-        with patch("iaaf.vm.sandbox.subprocess.run") as mock_run:
-            mock_run.return_value.returncode = 1
-            mock_run.return_value.stdout = ""
-            mock_run.return_value.stderr = "error"
-            self.assertFalse(_close_sandbox_window())
+        with patch("iaaf.vm.sandbox._run_process_query") as mock_query:
+            mock_query.return_value = self._completed(
+                returncode=1, stdout="", stderr="failure")
+            with patch("iaaf.vm.sandbox.subprocess.run") as mock_run:
+                result = _close_sandbox_window()
+                self.assertFalse(result)
+                # Never attempt a close after a failed inspection.
+                self.assertEqual(mock_run.call_count, 0)
 
-    def test_close_sandbox_window_empty_output_fails_closed(self):
-        """Empty tasklist output → False (fail closed)."""
+    def test_close_sandbox_window_initial_inspection_exception(self):
+        """An exception during initial inspection fails closed."""
         from unittest.mock import patch
 
-        with patch("iaaf.vm.sandbox.subprocess.run") as mock_run:
-            mock_run.return_value.returncode = 0
-            mock_run.return_value.stdout = ""
-            mock_run.return_value.stderr = ""
-            self.assertFalse(_close_sandbox_window())
+        with patch("iaaf.vm.sandbox._run_process_query") as mock_query:
+            mock_query.side_effect = OSError("query binary not found")
+            with patch("iaaf.vm.sandbox.subprocess.run"):
+                result = _close_sandbox_window()
+                self.assertFalse(result)
 
-    def test_close_sandbox_window_inspection_exception_fails_closed(self):
-        """Tasklist inspection exception → False (fail closed)."""
+    def test_close_sandbox_window_polling_inspection_exception(self):
+        """An exception during polling does not produce false success."""
         from unittest.mock import patch
 
-        with patch("iaaf.vm.sandbox.subprocess.run") as mock_run:
-            mock_run.side_effect = OSError("tasklist not found")
-            self.assertFalse(_close_sandbox_window())
+        active_once = iter([
+            self._completed(returncode=0, stdout=self.ENVELOPE_ACTIVE),
+        ])
 
-    def test_close_sandbox_window_no_shared_process_termination(self):
-        """CloseMainWindow is only requested for WindowsSandboxRemoteSession."""
+        def _query_side_effect(*args, **kwargs):
+            try:
+                return next(active_once)
+            except StopIteration:
+                raise OSError("query failed after first detection")
+
+        with patch("iaaf.vm.sandbox._run_process_query") as mock_query:
+            mock_query.side_effect = _query_side_effect
+            with patch("iaaf.vm.sandbox.subprocess.run"):
+                with patch("iaaf.vm.sandbox.time.sleep"):
+                    result = _close_sandbox_window()
+                    self.assertFalse(result)
+
+    def test_close_sandbox_window_only_target_receives_closemaunwindow(self):
+        """CloseMainWindow is requested only for the session process."""
         import subprocess
         from unittest.mock import patch
 
-        active = (
-            '"Image Name","PID","Session Name","Session#","Mem Usage"\n'
-            '"WindowsSandboxRemoteSession.exe","1234","Console","1","50,000 K"\n'
-        )
-        idle = (
-            '"Image Name","PID","Session Name","Session#","Mem Usage"\n'
-        )
-        calls = iter([active, "powershell close window", idle])
-        with patch("iaaf.vm.sandbox.subprocess.run") as mock_run:
-            def _side_effect(*args, **kwargs):
-                result = subprocess.CompletedProcess(args, 0, "", "")
-                result.stdout = next(calls)
-                return result
-            mock_run.side_effect = _side_effect
-            self.assertTrue(_close_sandbox_window())
-            # Inspect the PowerShell CloseMainWindow invocation target.
-            for call in mock_run.call_args_list:
-                cmd = call.args[0] if call.args else call.kwargs.get("args", [])
-                if isinstance(cmd, list) and len(cmd) > 1 and cmd[0] == "powershell":
-                    ps_cmd = " ".join(cmd[1:])
-                    self.assertIn(
-                        "WindowsSandboxRemoteSession",
-                        ps_cmd,
-                        f"CloseMainWindow targeted wrong process: {ps_cmd!r}",
-                    )
-                    self.assertNotIn(
-                        "vmwp",
-                        ps_cmd.lower(),
-                        f"Shared process vmwp must not be terminated: {ps_cmd!r}",
-                    )
-                    self.assertNotIn(
-                        "windowsandboxserver",
-                        ps_cmd.lower(),
-                        f"Shared process WindowsSandboxServer must not be terminated: {ps_cmd!r}",
-                    )
+        calls = iter([
+            self._completed(returncode=0, stdout=self.ENVELOPE_ACTIVE),
+            "placeholder",
+            self._completed(returncode=0, stdout=self.ENVELOPE_IDLE),
+        ])
+
+        def _side_effect(*args, **kwargs):
+            value = next(calls)
+            if isinstance(value, str):
+                return subprocess.CompletedProcess(args, 0, value, "")
+            return value
+
+        with patch("iaaf.vm.sandbox._run_process_query") as mock_query:
+            mock_query.side_effect = _side_effect
+            with patch("iaaf.vm.sandbox.subprocess.run") as mock_run:
+                mock_run.side_effect = _side_effect
+                self.assertTrue(_close_sandbox_window())
+
+                found_close_call = False
+                for call in mock_run.call_args_list:
+                    args = call.args[0] if call.args else call.kwargs.get("args", [])
+                    if isinstance(args, list) and len(args) > 1 and \
+                            args[0] == "powershell" and "CloseMainWindow" in " ".join(args[1:]):
+                        found_close_call = True
+                        ps_cmd = " ".join(args[1:])
+                        self.assertIn(
+                            "WindowsSandboxRemoteSession",
+                            ps_cmd,
+                            f"CloseMainWindow targeted a process other than the "
+                            f"Sandbox session: {ps_cmd!r}",
+                        )
+                        self.assertNotIn(
+                            "vmwp", ps_cmd.lower(),
+                            f"Shared host process vmwp must never be targeted: {ps_cmd!r}",
+                        )
+                        self.assertNotIn(
+                            "windowsandboxserver", ps_cmd.lower(),
+                            f"Shared host process WindowsSandboxServer must never be "
+                            f"targeted: {ps_cmd!r}",
+                        )
+                self.assertTrue(
+                    found_close_call,
+                    "Expected a CloseMainWindow call for the detected session process",
+                )
+
+    def test_production_query_returns_parseable_envelope(self):
+        """The real production query on this host yields a valid envelope."""
+        # This test does not mock the query. It only asserts that whatever
+        # the host returns can be interpreted by the production parser
+        # without a spurious RuntimeError when no sandbox is running.
+        # On hosts where the query itself is unavailable it fails closed,
+        # which is acceptable and reported as such.
+        try:
+            out = _run_process_query()
+        except Exception:
+            raise AssertionError(
+                "production _run_process_query() raised on this host")
+        try:
+            _session_process_running(out)
+        except RuntimeError:
+            # Only acceptable if the query genuinely failed on this host.
+            self.assertNotEqual(out.returncode, 0,
+                               "Return code 0 must produce a parseable envelope")
 
 
 class TestIsolationBoundary(unittest.TestCase):
