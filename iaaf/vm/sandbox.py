@@ -424,13 +424,20 @@ def _session_process_running(out: subprocess.CompletedProcess) -> bool:
             f"{type(processes).__name__}; cannot determine Sandbox runner state"
         )
 
-    try:
-        count_int = int(reported_count)
-    except (ValueError, TypeError):
+    # Reject booleans and floats: count must be an actual integer.
+    if isinstance(reported_count, bool) or not isinstance(reported_count, int):
         raise RuntimeError(
-            f"process query 'count' is not numeric: {reported_count!r}; "
+            f"process query 'count' is not an integer: {reported_count!r}; "
             f"cannot determine Sandbox runner state"
-        ) from None
+        )
+
+    count_int = reported_count
+
+    if count_int < 0:
+        raise RuntimeError(
+            f"process query 'count' is negative: {count_int!r}; "
+            f"cannot determine Sandbox runner state"
+        )
 
     if count_int != len(processes):
         raise RuntimeError(
@@ -459,13 +466,13 @@ def _session_process_running(out: subprocess.CompletedProcess) -> bool:
                 f"process query record has invalid name: {item!r}; "
                 f"cannot determine Sandbox runner state"
             )
-        try:
-            pid_int = int(pid)
-        except (ValueError, TypeError):
+        # Reject booleans and floats: PID must be an actual positive integer.
+        if isinstance(pid, bool) or not isinstance(pid, int):
             raise RuntimeError(
-                f"process query record has non-numeric PID: {item!r}; "
+                f"process query record has non-integer PID: {item!r}; "
                 f"cannot determine Sandbox runner state"
-            ) from None
+            )
+        pid_int = pid
         if pid_int <= 0:
             raise RuntimeError(
                 f"process query record has non-positive PID: {item!r}; "

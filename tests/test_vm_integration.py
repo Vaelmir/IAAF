@@ -940,6 +940,28 @@ class TestTasklistParsingRegression(unittest.TestCase):
         '{"name":"explorer","pid":2048}]}'
     )
 
+    # Boolean count value (must be rejected as non-integer).
+    ENVELOPE_BOOLEAN_COUNT = (
+        '{"count":true,"processes":[]}'
+    )
+
+    # Float count value (must be rejected as non-integer).
+    ENVELOPE_FLOAT_COUNT = (
+        '{"count":1.5,"processes":[]}'
+    )
+
+    # Boolean PID value (must be rejected as non-integer).
+    ENVELOPE_BOOLEAN_PID = (
+        '{"count":1,"processes":['
+        '{"name":"WindowsSandboxRemoteSession","pid":true}]}'
+    )
+
+    # Float PID value (must be rejected as non-integer).
+    ENVELOPE_FLOAT_PID = (
+        '{"count":1,"processes":['
+        '{"name":"WindowsSandboxRemoteSession","pid":1234.5}]}'
+    )
+
     # ------------------------------------------------------------------
     # Helpers
     # ------------------------------------------------------------------
@@ -1052,6 +1074,30 @@ class TestTasklistParsingRegression(unittest.TestCase):
         with self.assertRaises(RuntimeError) as ctx:
             _session_process_running(out)
         self.assertIn("returncode=1", str(ctx.exception))
+
+    def test_boolean_count_fails_closed(self):
+        """A JSON boolean count is rejected as a non-integer."""
+        out = self._completed(returncode=0, stdout=self.ENVELOPE_BOOLEAN_COUNT)
+        with self.assertRaises(RuntimeError):
+            _session_process_running(out)
+
+    def test_float_count_fails_closed(self):
+        """A JSON float count is rejected as a non-integer."""
+        out = self._completed(returncode=0, stdout=self.ENVELOPE_FLOAT_COUNT)
+        with self.assertRaises(RuntimeError):
+            _session_process_running(out)
+
+    def test_boolean_pid_fails_closed(self):
+        """A JSON boolean PID is rejected as a non-integer."""
+        out = self._completed(returncode=0, stdout=self.ENVELOPE_BOOLEAN_PID)
+        with self.assertRaises(RuntimeError):
+            _session_process_running(out)
+
+    def test_float_pid_fails_closed(self):
+        """A JSON float PID is rejected as a non-integer."""
+        out = self._completed(returncode=0, stdout=self.ENVELOPE_FLOAT_PID)
+        with self.assertRaises(RuntimeError):
+            _session_process_running(out)
 
     # ------------------------------------------------------------------
     # _close_sandbox_window — shutdown behavior (mocks only)
@@ -1204,6 +1250,11 @@ class TestTasklistParsingRegression(unittest.TestCase):
                     "Expected a CloseMainWindow call for the detected session process",
                 )
 
+    @unittest.skipIf(
+        shutil.which("powershell") is None,
+        "powershell executable unavailable on this host (Ubuntu CI); "
+        "mocked envelope tests cover parser behavior portably",
+    )
     def test_production_query_returns_parseable_envelope(self):
         """The real production query on this host yields a valid envelope."""
         # This test does not mock the query. It only asserts that whatever
