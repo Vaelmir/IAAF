@@ -30,8 +30,16 @@ from iaaf.vm.sandbox import SandboxConfig
 # Host-side roots for regression tests. These are module-level so tests can
 # patch them to temporary directories for portability (Ubuntu CI runs where
 # C:\IAAF_iaaf does not exist). Restore them after patching.
-EXCHANGE_ROOT = Path(r"C:\IAAF_iaaf\exchange")
-CANARY_ROOT = Path(r"C:\IAAF_iaaf\canary")
+# On POSIX hosts, default to temp directories so no Windows-style paths
+# are created in the repository checkout.
+import sys as _sys
+
+if _sys.platform == "win32":
+    EXCHANGE_ROOT = Path(r"C:\IAAF_iaaf\exchange")
+    CANARY_ROOT = Path(r"C:\IAAF_iaaf\canary")
+else:
+    EXCHANGE_ROOT = Path(tempfile.gettempdir()) / "iaaf_exchange"
+    CANARY_ROOT = Path(tempfile.gettempdir()) / "iaaf_canary"
 
 
 def _clean_round(round_id: str, exchange_root: Path | None = None) -> None:

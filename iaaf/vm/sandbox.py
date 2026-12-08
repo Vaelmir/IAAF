@@ -163,13 +163,15 @@ def _normalize_windows_path(host_folder: str) -> tuple:
 
     Handles drive-letter case insensitivity, backslash/forward-slash
     equivalence, and strips trailing separators. Returns a tuple of
-    normalized path components.
+    normalized path components. Uses ntpath so behavior is identical
+    on POSIX and Windows hosts.
     """
-    p = Path(host_folder)
-    parts = list(p.parts)
+    import ntpath
+    p = ntpath.normpath(host_folder)
+    parts = list(ntpath.split(p))
     if not parts:
         return ()
-    # Normalize drive letter to uppercase (strip trailing backslash from drive part)
+    # Normalize drive letter to uppercase
     if len(parts) >= 1 and len(parts[0]) >= 2 and parts[0][1] == ":":
         parts[0] = parts[0][0].upper() + ":"
     # Normalize remaining parts to lowercase for comparison
