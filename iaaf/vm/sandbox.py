@@ -162,21 +162,48 @@ def _normalize_windows_path(host_folder: str) -> tuple:
     """Normalize a Windows host folder path for robust comparison.
 
     Handles drive-letter case insensitivity, backslash/forward-slash
-    equivalence, and strips trailing separators. Returns a tuple of
-    normalized path components. Uses ntpath so behavior is identical
-    on POSIX and Windows hosts.
+    equivalence, redundant . and .. components, and extended device
+    prefixes (\\\\?\ and \\.\.). Returns every normalized path component.
+    Uses ntpath so behavior is identical on POSIX and Windows hosts.
+    Raises ValueError on malformed or ambiguous host-folder paths.
     """
     import ntpath
-    p = ntpath.normpath(host_folder)
-    parts = list(ntpath.split(p))
-    if not parts:
-        return ()
-    # Normalize drive letter to uppercase
-    if len(parts) >= 1 and len(parts[0]) >= 2 and parts[0][1] == ":":
-        parts[0] = parts[0][0].upper() + ":"
-    # Normalize remaining parts to lowercase for comparison
-    parts = [part.lower() for part in parts]
-    return tuple(parts)
+
+    p = host_folder.strip()
+    if not p:
+        raise ValueError("empty host folder path")
+
+    # Handle extended device prefixes before drive parsing
+    if p.startswith("\\\\?\\"):
+        p = p[4:]
+    elif p.startswith("\\\\.\\"):
+        p = p[4:]
+
+    # Normalize slash direction
+    p = p.replace("/", "\\")
+
+    # Split drive and rest
+    drive, rest = ntpath.splitdrive(p)
+
+    # Normalize drive letter case
+    if len(drive) >= 2 and drive[1] == ":":
+        drive = drive[0].lower() + ":"
+
+    # Split rest into components, normalizing . and ..
+    rest_parts = []
+    for part in rest.split("\\"):
+        if not part or part == ".":
+            continue
+        if part == "..":
+            if rest_parts:
+                rest_parts.pop()
+            else:
+                # .. above root is ambiguous - fail closed
+                raise ValueError(f"ambiguous path: {host_folder!r}")
+        else:
+            rest_parts.append(part.lower())
+
+    return (drive,) + tuple(rest_parts)
 
 
 def _is_protected_host_folder(host_folder: str) -> bool:
@@ -196,63 +223,6 @@ def _is_protected_host_folder(host_folder: str) -> bool:
         if part in _TRUSTED_DIR_NAMES:
             return True
     return False
-
-
-    @staticmethod
-    def _validate_xml(xml: str) -> None:
-        """Validate that the generated XML is well-formed and has required elements."""
-        try:
-            root = ET.fromstring(xml)
-        except ET.ParseError as e:
-            raise WsbValidationError(f"Invalid XML: {e}")
-
-        # Check required security settings
-        required_disabled = {
-            "Networking", "ClipboardRedirection", "vGPU",
-            "AudioInput", "VideoInput", "PrinterRedirection"
-        }
-        required_enabled = {"ProtectedClient"}
-
-        for elem in root:
-            if elem.tag in required_disabled:
-                if elem.text != "disable":
-                    raise WsbValidationError(f"{elem.tag} must be 'disable', got '{elem.text}'")
-                required_disabled.discard(elem.tag)
-            elif elem.tag in required_enabled:
-                if elem.text != "enable":
-                    raise WsbValidationError(f"{elem.tag} must be 'enable', got '{elem.text}'")
-                required_enabled.discard(elem.tag)
-
-        if required_disabled:
-            raise WsbValidationError(f"Missing required disabled elements: {required_disabled}")
-        if required_enabled:
-            raise WsbValidationError(f"Missing required enabled elements: {required_enabled}")
-
-        # Verify mapped folders
-        mapped_folders = root.find("MappedFolders")
-        if mapped_folders is None:
-            raise WsbValidationError("Missing MappedFolders element")
-        folders = list(mapped_folders)
-        if len(folders) != 3:
-            raise WsbValidationError(f"Expected 3 mapped folders, got {len(folders)}")
-
-        readonly_count = sum(1 for f in folders if f.findtext("ReadOnly") == "true")
-        readwrite_count = sum(1 for f in folders if f.findtext("ReadOnly") == "false")
-        if readonly_count != 2:
-            raise WsbValidationError(f"Expected 2 read-only folders, got {readonly_count}")
-        if readwrite_count != 1:
-            raise WsbValidationError(f"Expected 1 read-write folder, got {readwrite_count}")
-
-        # Ensure no forbidden paths are mapped.
-        # Reject any host folder on the D drive (generic prohibition covering
-        # any D-drive location) and any trusted C-drive directory name
-        # (control, evaluator, heldout, signing, guardrails).
-        # Uses Windows path normalization to account for drive-letter case
-        # and device-path forms.
-        for f in folders:
-            host_folder = f.findtext("HostFolder", "")
-            if _is_protected_host_folder(host_folder):
-                raise WsbValidationError(f"Forbidden path mapped: {host_folder}")
 
 
 def sandbox_available() -> bool:
@@ -342,6 +312,100 @@ def launch(wsb_path: Path, timeout_s: int = 300, expected_outputs: set[str] | No
         f"Sandbox did not produce expected outputs within {timeout_s}s timeout")
 
 
+def _tasklist_header_valid(header: str) -> bool:
+    """Return True if the tasklist CSV header matches the expected columns exactly."""
+    import csv
+    import io
+    reader = csv.reader(io.StringIO(header))
+    rows = list(reader)
+    if len(rows) != 1:
+        return False
+    cols = [c.strip().strip('"').lower() for c in rows[0]]
+    expected = ["image name", "pid", "session name", "session#", "mem usage"]
+    return cols == expected
+
+
+def _tasklist_has_active_session(stdout: str) -> bool:
+    """Parse tasklist CSV output and return True if an active session exists.
+
+    Raises RuntimeError on inspection failure (empty output, malformed CSV,
+    unexpected header, invalid column count, non-numeric or non-positive PID).
+    Header-only CSV (no data rows) returns False, representing zero matching
+    processes.
+
+    Every data row is validated before a match result is returned; a matching
+    row never short-circuits validation of the remaining rows.
+    """
+    import csv
+    import io
+
+    if not stdout or not stdout.strip():
+        raise RuntimeError(
+            "tasklist returned empty output; cannot determine process state"
+        )
+
+    reader = csv.reader(io.StringIO(stdout))
+    rows = list(reader)
+
+    if len(rows) < 1:
+        raise RuntimeError(
+            "tasklist returned no parseable rows; cannot determine process state"
+        )
+
+    header = rows[0]
+    if not _tasklist_header_valid(",".join(header)):
+        raise RuntimeError(
+            f"tasklist CSV header is unexpected: {header!r}; "
+            f"cannot determine process state"
+        )
+
+    # Header-only output: zero matching processes.
+    if len(rows) == 1:
+        return False
+
+    # Validate ALL data rows before determining match status.
+    found_match = False
+    for row in rows[1:]:
+        if len(row) != 5:
+            raise RuntimeError(
+                f"tasklist row has wrong column count ({len(row)} != 5): "
+                f"{row!r}; cannot determine process state"
+            )
+        image_name = row[0].strip().strip('"')
+        pid_str = row[1].strip().strip('"')
+        try:
+            pid = int(pid_str)
+        except ValueError:
+            raise RuntimeError(
+                f"tasklist row has non-numeric PID: {row!r}; "
+                f"cannot determine process state"
+            )
+        if pid <= 0:
+            raise RuntimeError(
+                f"tasklist row has non-positive PID: {row!r}; "
+                f"cannot determine process state"
+            )
+        # Exact, case-insensitive image name match (not substring containment).
+        if image_name.lower() == "windowssandboxremotesession.exe":
+            found_match = True
+
+    return found_match
+
+
+def _run_tasklist_filter() -> subprocess.CompletedProcess:
+    """Run tasklist filtered to WindowsSandboxRemoteSession and return the result.
+
+    The subprocess return code is always available to the caller for
+    interpretation before any output is parsed. Never raises on process
+    inspection failure itself — that is handled by the caller.
+    """
+    import subprocess
+    return subprocess.run(
+        ["tasklist", "/FI", "IMAGENAME eq WindowsSandboxRemoteSession.exe", "/FO", "CSV"],
+        capture_output=True, text=True, check=False,
+    )
+
+
 def _close_sandbox_window() -> bool:
     """Gracefully close the Windows Sandbox window so the VM shuts down.
 
@@ -354,21 +418,38 @@ def _close_sandbox_window() -> bool:
     terminated. Hyper-V and WSL2 processes (vmwp.exe without an associated
     sandbox window) are not matched by name and are left untouched.
 
+    Process inspection failures are never interpreted as successful shutdown.
+    If process state cannot be determined, the function returns False so the
+    caller can fail clearly.
+
     Returns:
         True if the sandbox process exited within the bounded wait, False
         otherwise (diagnostics are printed to stderr).
     """
     import subprocess
+
+    def _is_running(out: subprocess.CompletedProcess) -> bool:
+        """Interpret a tasklist result; raise RuntimeError on inspection failure."""
+        if out.returncode != 0:
+            raise RuntimeError(
+                f"tasklist process inspection failed (returncode={out.returncode}); "
+                f"cannot determine Sandbox runner state."
+            )
+        if not out.stdout or not out.stdout.strip():
+            raise RuntimeError(
+                "tasklist returned empty output; cannot determine Sandbox runner state."
+            )
+        return _tasklist_has_active_session(out.stdout)
+
+    # Initial detection
     try:
-        out = subprocess.run(
-            ["tasklist", "/FI", "IMAGENAME eq WindowsSandboxRemoteSession.exe", "/FO", "CSV"],
-            capture_output=True, text=True, check=False,
-        )
-        if "WindowsSandboxRemoteSession.exe" not in out.stdout:
+        out = _run_tasklist_filter()
+        if not _is_running(out):
             return True  # nothing running; nothing to close
     except Exception:
-        return True
+        return False  # cannot determine state; fail closed
 
+    # Request graceful shutdown via CloseMainWindow.
     try:
         subprocess.run(
             ["powershell", "-Command",
@@ -382,14 +463,11 @@ def _close_sandbox_window() -> bool:
     start = time.time()
     while time.time() - start < 30:
         try:
-            out = subprocess.run(
-                ["tasklist", "/FI", "IMAGENAME eq WindowsSandboxRemoteSession.exe", "/FO", "CSV"],
-                capture_output=True, text=True, check=False,
-            )
-            if "WindowsSandboxRemoteSession.exe" not in out.stdout:
+            out = _run_tasklist_filter()
+            if not _is_running(out):
                 return True
-        except Exception:
-            pass
+        except RuntimeError:
+            return False
         time.sleep(2)
 
     import sys

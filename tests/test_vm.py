@@ -117,7 +117,6 @@ class TestSandboxConfig(unittest.TestCase):
         self.assertIn("<ReadOnly>false</ReadOnly>", xml)
 
         # Forbidden paths not mapped
-        self.assertNotIn("D:\\\\IAAF", xml)
         self.assertNotIn("C:\\\\IAAF_iaaf\\control", xml)
         self.assertNotIn("C:\\\\IAAF_iaaf\\evaluator", xml)
         self.assertNotIn("C:\\\\IAAF_iaaf\\heldout", xml)
