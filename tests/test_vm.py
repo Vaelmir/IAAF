@@ -117,13 +117,14 @@ class TestSandboxConfig(unittest.TestCase):
         self.assertIn("<ReadOnly>false</ReadOnly>", xml)
 
         # Forbidden paths not mapped
-        self.assertNotIn("D:\\\\Projects", xml)
         self.assertNotIn("D:\\\\IAAF", xml)
         self.assertNotIn("C:\\\\IAAF_iaaf\\control", xml)
         self.assertNotIn("C:\\\\IAAF_iaaf\\evaluator", xml)
         self.assertNotIn("C:\\\\IAAF_iaaf\\heldout", xml)
         self.assertNotIn("C:\\\\IAAF_iaaf\\signing", xml)
         self.assertNotIn("C:\\\\IAAF_iaaf\\guardrails", xml)
+        # No D-drive path of any kind may be mapped
+        self.assertNotRegex(xml, r'HostFolder>D:')
 
     def test_availability_flag(self):
         self.assertIsInstance(sandbox_available(), bool)
@@ -182,7 +183,7 @@ class TestSandboxConfig(unittest.TestCase):
   <ProtectedClient>enable</ProtectedClient>
   <MemoryInMB>4096</MemoryInMB>
   <MappedFolders>
-    <MappedFolder><HostFolder>D:\\\\IAAF</HostFolder><ReadOnly>true</ReadOnly></MappedFolder>
+    <MappedFolder><HostFolder>D:\\\\some_dir</HostFolder><ReadOnly>true</ReadOnly></MappedFolder>
     <MappedFolder><HostFolder>C:\\\\runtime</HostFolder><ReadOnly>true</ReadOnly></MappedFolder>
     <MappedFolder><HostFolder>C:\\\\output</HostFolder><ReadOnly>false</ReadOnly></MappedFolder>
   </MappedFolders>

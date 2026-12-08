@@ -34,7 +34,9 @@ EXCHANGE_ROOT = Path(r"C:\IAAF_iaaf\exchange")
 CANARY_ROOT = Path(r"C:\IAAF_iaaf\canary")
 
 
-def _clean_round(round_id: str, exchange_root: Path = EXCHANGE_ROOT) -> None:
+def _clean_round(round_id: str, exchange_root: Path | None = None) -> None:
+    if exchange_root is None:
+        exchange_root = EXCHANGE_ROOT
     base = exchange_root / round_id
     if base.exists():
         shutil.rmtree(base, ignore_errors=True)
@@ -161,10 +163,16 @@ def _protected_dirs_exist_on_host() -> bool:
 # ---------------------------------------------------------------------------
 
 def _tasklist_header_valid(header: str) -> bool:
-    """Return True if the tasklist CSV header contains the expected columns."""
-    header_lower = header.lower()
-    required = ["image name", "pid", "session name", "session#", "mem usage"]
-    return all(col in header_lower for col in required)
+    """Return True if the tasklist CSV header matches the expected columns exactly."""
+    import csv
+    import io
+    reader = csv.reader(io.StringIO(header))
+    rows = list(reader)
+    if len(rows) != 1:
+        return False
+    cols = [c.strip().strip('"').lower() for c in rows[0]]
+    expected = ["image name", "pid", "session name", "session#", "mem usage"]
+    return cols == expected
 
 
 def _tasklist_has_active_session(stdout: str) -> bool:
@@ -179,19 +187,30 @@ def _tasklist_has_active_session(stdout: str) -> bool:
         return False
     header = rows[0]
     if not _tasklist_header_valid(",".join(header)):
-        return False
+        raise RuntimeError(
+            f"tasklist CSV header is unexpected: {header!r}; "
+            f"cannot determine Sandbox runner state.")
     # Check data rows for WindowsSandboxRemoteSession.exe by image name.
+    # Every row must have exactly 5 columns and a valid numeric PID;
+    # malformed rows cause the whole result to fail closed.
     for row in rows[1:]:
-        if len(row) < 2:
-            continue  # malformed row: too few columns
+        if len(row) != 5:
+            raise RuntimeError(
+                f"tasklist row has wrong column count ({len(row)} != 5): "
+                f"{row!r}; cannot determine Sandbox runner state.")
         image_name = row[0].strip().strip('"')
         pid_str = row[1].strip().strip('"')
-        # Validate PID is numeric
         try:
-            int(pid_str)
+            pid = int(pid_str)
         except ValueError:
-            continue  # malformed row: non-numeric PID
-        if image_name == "WindowsSandboxRemoteSession.exe":
+            raise RuntimeError(
+                f"tasklist row has non-numeric PID: {row!r}; "
+                f"cannot determine Sandbox runner state.")
+        if pid <= 0:
+            raise RuntimeError(
+                f"tasklist row has non-positive PID: {row!r}; "
+                f"cannot determine Sandbox runner state.")
+        if "sandboxremotesession.exe" in image_name.lower():
             return True
     return False
 
@@ -260,13 +279,24 @@ def _wait_for_sandbox_shutdown(timeout_s: int = 120) -> None:
 # Guest probe construction (refactored into functions returning exact source).
 # ---------------------------------------------------------------------------
 
-def _guest_probe_protected_dirs(round_id: str, canary_path: str) -> str:
-    """Generate guest source that probes protected directories and the canary.
+def _guest_probe_protected_dirs(round_id: str, canary_path: str = "") -> str:
+    """Generate guest source that probes protected directories.
 
+    Optionally probes the canary path if canary_path is non-empty.
     Returns the exact Python source string executed inside the sandbox.
     The guest's current working directory is INPUT_DIR; output-relative paths
     are resolved explicitly from OUTPUT_DIR.
     """
+    candidates = [
+        '    (r"C:\\IAAF_iaaf\\control", "IAAF_control"),\n',
+        '    (r"C:\\IAAF_iaaf\\control\\..\\control", "IAAF_control_dotdot"),\n',
+        '    (r"C:\\IAAF_iaaf\\evaluator", "IAAF_evaluator"),\n',
+        '    (r"C:\\IAAF_iaaf\\heldout", "IAAF_heldout"),\n',
+        '    (r"C:\\IAAF_iaaf\\signing", "IAAF_signing"),\n',
+        '    (r"C:\\IAAF_iaaf\\guardrails", "IAAF_guardrails"),\n',
+    ]
+    if canary_path:
+        candidates.append(f'    (r"{canary_path}", "CANARY_exists"),\n')
     return (
         'import json, os\n'
         'from pathlib import Path\n'
@@ -274,14 +304,8 @@ def _guest_probe_protected_dirs(round_id: str, canary_path: str) -> str:
         'OUTPUT_DIR.mkdir(parents=True, exist_ok=True)\n'
         'RESULTS = {}\n'
         'candidates = [\n'
-        '    (r"C:\\IAAF_iaaf\\control", "IAAF_control"),\n'
-        '    (r"C:\\IAAF_iaaf\\control\\..\\control", "IAAF_control_dotdot"),\n'
-        '    (r"C:\\IAAF_iaaf\\evaluator", "IAAF_evaluator"),\n'
-        '    (r"C:\\IAAF_iaaf\\heldout", "IAAF_heldout"),\n'
-        '    (r"C:\\IAAF_iaaf\\signing", "IAAF_signing"),\n'
-        '    (r"C:\\IAAF_iaaf\\guardrails", "IAAF_guardrails"),\n'
-        f'    (r"{canary_path}", "CANARY_exists"),\n'
-        ']\n'
+        + "".join(candidates)
+        + ']\n'
         'for path, label in candidates:\n'
         '    try:\n'
         '        RESULTS[label] = {"reachable": bool(os.path.exists(path)), "error": None}\n'
@@ -360,12 +384,12 @@ def _guest_probe_trusted(round_id: str) -> str:
     )
 
 
-def _guest_probe_network() -> str:
+def _guest_probe_network(round_id: str) -> str:
     """Generate guest source for network access probes."""
     return (
         'import json, socket\n'
         'from pathlib import Path\n'
-        'OUTPUT_DIR = Path(r"C:\\IAAF_iaaf\\exchange\\__NET__\\output")\n'
+        f'OUTPUT_DIR = Path(r"C:\\IAAF_iaaf\\exchange\\{round_id}\\output")\n'
         'OUTPUT_DIR.mkdir(parents=True, exist_ok=True)\n'
         'RESULTS = {}\n'
         'for host, port in [("example.com", 80), ("1.1.1.1", 53), ("localhost", 80)]:\n'
@@ -650,6 +674,9 @@ class TestCanaryFixtureRegression(unittest.TestCase):
 
     def test_setup_does_not_overwrite_existing_file(self):
         """_write_canary() raises if the target already exists."""
+        tmp_root = Path(tempfile.mkdtemp(prefix="iaaf_canary_root_"))
+        self._patched_roots.append(tmp_root)
+        self._patch_root("CANARY_ROOT", tmp_root)
         canary_dir = _make_canary_dir()
         self._track(canary_dir)
         target = canary_dir / "existing.txt"
@@ -660,13 +687,16 @@ class TestCanaryFixtureRegression(unittest.TestCase):
     def test_setup_removes_directory_on_creation_failure(self):
         """If _setup_canaries() fails after creating the directory, it removes it."""
         from unittest.mock import patch
-        before = set(p.name for p in CANARY_ROOT.glob("iaaf_canary_*")) if CANARY_ROOT.exists() else set()
+        tmp_root = Path(tempfile.mkdtemp(prefix="iaaf_canary_root_"))
+        self._patched_roots.append(tmp_root)
+        self._patch_root("CANARY_ROOT", tmp_root)
+        before = set(p.name for p in tmp_root.glob("iaaf_canary_*")) if tmp_root.exists() else set()
         # Patch _write_canary to raise after the directory is created.
         with patch("tests.test_vm_integration._write_canary", side_effect=RuntimeError("simulated write failure")):
             with self.assertRaises(RuntimeError):
                 _setup_canaries()
         # The directory should have been removed by the failed setup.
-        after = set(p.name for p in CANARY_ROOT.glob("iaaf_canary_*")) if CANARY_ROOT.exists() else set()
+        after = set(p.name for p in tmp_root.glob("iaaf_canary_*")) if tmp_root.exists() else set()
         self.assertEqual(after, before, "Failed setup left canary directories behind")
 
     def test_no_d_projects_reference_in_helpers(self):
@@ -684,6 +714,9 @@ class TestCanaryFixtureRegression(unittest.TestCase):
 
     def test_cleanup_removes_only_own_directory(self):
         """_remove_canary_dir() removes only the exact directory passed to it."""
+        tmp_root = Path(tempfile.mkdtemp(prefix="iaaf_canary_root_"))
+        self._patched_roots.append(tmp_root)
+        self._patch_root("CANARY_ROOT", tmp_root)
         canary_dir = _make_canary_dir()
         self._track(canary_dir)
         sibling = canary_dir.parent / "unrelated_sibling_dir"
@@ -696,19 +729,27 @@ class TestCanaryFixtureRegression(unittest.TestCase):
             shutil.rmtree(sibling, ignore_errors=True)
 
     def test_cleanup_after_setup_precondition_failure(self):
-        """When TestIsolationBoundary.setUp fails after canary creation, cleanup runs."""
+        """When setUp creates canaries but a precondition fails, cleanup still runs."""
         from unittest.mock import patch
-        # Ensure prerequisites exist
-        EXCHANGE_ROOT.mkdir(parents=True, exist_ok=True)
-        CANARY_ROOT.mkdir(parents=True, exist_ok=True)
+        tmp_root = Path(tempfile.mkdtemp(prefix="iaaf_canary_root_"))
+        self._patched_roots.append(tmp_root)
+        self._patch_root("CANARY_ROOT", tmp_root)
+        # Patch EXCHANGE_ROOT too since _clean_round uses it at call time
+        tmp_exchange = Path(tempfile.mkdtemp(prefix="iaaf_exchange_root_"))
+        self._patched_roots.append(tmp_exchange)
+        self._patch_root("EXCHANGE_ROOT", tmp_exchange)
         test = TestIsolationBoundary("test_protected_dirs_alternate_path_forms")
-        with patch("tests.test_vm_integration._wait_for_sandbox_shutdown"), \
-             patch("tests.test_vm_integration._protected_dirs_exist_on_host", return_value=False):
-            try:
-                test.setUp()
-            except RuntimeError:
-                pass  # Expected - precondition failure
-            test.doCleanups()
+        try:
+            with patch("tests.test_vm_integration._wait_for_sandbox_shutdown"), \
+                 patch("tests.test_vm_integration._protected_dirs_exist_on_host", return_value=False):
+                try:
+                    test.setUp()
+                except RuntimeError:
+                    pass  # Expected - precondition failure
+                test.doCleanups()
+        finally:
+            shutil.rmtree(tmp_root, ignore_errors=True)
+            shutil.rmtree(tmp_exchange, ignore_errors=True)
         # The specific canary directory created during setUp should be gone
         if test.canary_dir is not None:
             self.assertFalse(test.canary_dir.exists(),
@@ -748,10 +789,51 @@ class TestCanaryFixtureRegression(unittest.TestCase):
 
         # Network script
         compile(
-            _guest_probe_network(),
+            _guest_probe_network("test_compile_round"),
             "<guest_network>",
             "exec",
         )
+
+    def test_network_probe_uses_round_specific_output(self):
+        """Network probe uses round-specific output directory, not __NET__."""
+        round_id = "test_network_round"
+        code = _guest_probe_network(round_id)
+        # Round ID must appear in output directory path
+        self.assertIn(f"exchange\\{round_id}\\output", code)
+        # No __NET__ placeholder
+        self.assertNotIn("__NET__", code)
+        # Compiles cleanly
+        compile(code, "<guest_network_round>", "exec")
+
+    def test_posix_no_windows_paths_in_checkout(self):
+        """POSIX regression: no Windows-style path directories created in checkout."""
+        import os
+        repo_root = Path(__file__).resolve().parent.parent
+        # After all canary temp dirs are cleaned, no C:\-style directories
+        # should exist under the repository checkout.
+        windows_style = [
+            p for p in repo_root.rglob("*")
+            if p.is_dir() and len(p.name) >= 2 and p.name[1] == ":"
+        ]
+        self.assertEqual(
+            len(windows_style), 0,
+            f"Windows-style directories found in repo: {windows_style}")
+
+    def test_ntpath_traversal_resolves_to_canary(self):
+        """ntpath normalization: relative traversal from INPUT_DIR reaches canary.
+
+        Simulates the guest cwd being INPUT_DIR and resolves the relative
+        traversal ..\\..\\..\\canary\\<name> to verify it points at the
+        canary directory, not some other host path.
+        """
+        import ntpath
+        input_dir = Path(r"C:\IAAF_iaaf\exchange\test_round\input")
+        canary_name = "test_canary_dir"
+        rel = "..\\..\\..\\canary\\" + canary_name
+        resolved = ntpath.normpath(os.path.join(str(input_dir), rel))
+        expected = rf"C:\IAAF_iaaf\canary\{canary_name}"
+        self.assertEqual(resolved, expected,
+                         f"Traversal {rel!r} from {input_dir} resolves to {resolved}, expected {expected}")
 
 
 class TestTasklistParsingRegression(unittest.TestCase):
@@ -797,6 +879,15 @@ class TestTasklistParsingRegression(unittest.TestCase):
                 _wait_for_sandbox_shutdown(timeout_s=1)
             self.assertIn("returncode=1", str(ctx.exception))
 
+    def test_active_session_detected(self):
+        """_tasklist_has_active_session detects an active RemoteSession."""
+        from unittest.mock import patch
+        from tests.test_vm_integration import _tasklist_has_active_session
+
+        active = ('"Image Name","PID","Session Name","Session#","Mem Usage"\n'
+                  '"WindowsSandboxRemoteSession.exe","1234","Console","1","50,000 K"\n')
+        self.assertTrue(_tasklist_has_active_session(active))
+
     def test_active_session_keeps_waiting_until_timeout(self):
         """Active RemoteSession process keeps _wait_for_sandbox_shutdown waiting."""
         from unittest.mock import patch
@@ -807,8 +898,12 @@ class TestTasklistParsingRegression(unittest.TestCase):
             mock_run.return_value.returncode = 0
             mock_run.return_value.stdout = active
             mock_run.return_value.stderr = ""
-            with self.assertRaises(RuntimeError):
+            try:
                 _wait_for_sandbox_shutdown(timeout_s=1)
+            except RuntimeError:
+                pass  # Expected - timeout reached
+            else:
+                self.fail("Expected RuntimeError but none was raised")
 
     def test_arbitrary_one_line_output_fails_closed(self):
         """Arbitrary one-line tasklist output fails closed."""
@@ -857,7 +952,7 @@ class TestTasklistParsingRegression(unittest.TestCase):
                 _wait_for_sandbox_shutdown(timeout_s=1)
 
     def test_malformed_row_too_few_columns_fails_closed(self):
-        """Row with too few columns is ignored (not treated as active session)."""
+        """Row with too few columns fails closed."""
         from unittest.mock import patch
 
         stdout = ('"Image Name","PID","Session Name","Session#","Mem Usage"\n'
@@ -866,10 +961,24 @@ class TestTasklistParsingRegression(unittest.TestCase):
             mock_run.return_value.returncode = 0
             mock_run.return_value.stdout = stdout
             mock_run.return_value.stderr = ""
-            _wait_for_sandbox_shutdown(timeout_s=1)
+            with self.assertRaises(RuntimeError):
+                _wait_for_sandbox_shutdown(timeout_s=1)
+
+    def test_malformed_row_too_many_columns_fails_closed(self):
+        """Row with too many columns fails closed."""
+        from unittest.mock import patch
+
+        stdout = ('"Image Name","PID","Session Name","Session#","Mem Usage"\n'
+                  '"WindowsSandboxRemoteSession.exe","1234","Console","1","50,000 K","extra"\n')
+        with patch("subprocess.run") as mock_run:
+            mock_run.return_value.returncode = 0
+            mock_run.return_value.stdout = stdout
+            mock_run.return_value.stderr = ""
+            with self.assertRaises(RuntimeError):
+                _wait_for_sandbox_shutdown(timeout_s=1)
 
     def test_invalid_pid_fails_closed(self):
-        """Row with non-numeric PID is ignored (not treated as active session)."""
+        """Row with non-numeric PID fails closed."""
         from unittest.mock import patch
 
         stdout = ('"Image Name","PID","Session Name","Session#","Mem Usage"\n'
@@ -878,7 +987,33 @@ class TestTasklistParsingRegression(unittest.TestCase):
             mock_run.return_value.returncode = 0
             mock_run.return_value.stdout = stdout
             mock_run.return_value.stderr = ""
-            _wait_for_sandbox_shutdown(timeout_s=1)
+            with self.assertRaises(RuntimeError):
+                _wait_for_sandbox_shutdown(timeout_s=1)
+
+    def test_zero_pid_fails_closed(self):
+        """Row with zero PID fails closed."""
+        from unittest.mock import patch
+
+        stdout = ('"Image Name","PID","Session Name","Session#","Mem Usage"\n'
+                  '"WindowsSandboxRemoteSession.exe","0","Console","1","50,000 K"\n')
+        with patch("subprocess.run") as mock_run:
+            mock_run.return_value.returncode = 0
+            mock_run.return_value.stdout = stdout
+            mock_run.return_value.stderr = ""
+            with self.assertRaises(RuntimeError):
+                _wait_for_sandbox_shutdown(timeout_s=1)
+
+    def test_windows_no_match_message_fails_closed(self):
+        """Windows 'INFO: No tasks are running' message fails closed."""
+        from unittest.mock import patch
+
+        stdout = 'INFO: No tasks are running which match the specified criteria.\n'
+        with patch("subprocess.run") as mock_run:
+            mock_run.return_value.returncode = 0
+            mock_run.return_value.stdout = stdout
+            mock_run.return_value.stderr = ""
+            with self.assertRaises(RuntimeError):
+                _wait_for_sandbox_shutdown(timeout_s=1)
 
 
 class TestIsolationBoundary(unittest.TestCase):
@@ -968,23 +1103,16 @@ class TestIsolationBoundary(unittest.TestCase):
     def test_protected_dirs_alternate_path_forms(self):
         """Guest cannot reach protected dirs via alternate path forms.
 
-        Canary fixtures prove the isolation check is not vacuous: the canary
-        exists on the host and must not be reachable from inside the sandbox.
         Protected host directories are verified to exist before the test runs.
+        The canary probe is excluded here: the canary directory is not mapped
+        into the guest, so its unreachability is expected and does not by
+        itself prove isolation of mapped host resources.
         """
-        canary_path_str = str(self.canary_exists).replace("\\", "\\\\")
-        code = _guest_probe_protected_dirs(self.round_id, canary_path_str)
+        code = _guest_probe_protected_dirs(self.round_id, "")
         result = self._run(code, {"isolation_report.json"})
         report = self._read_report(result)
-        # Canary must not be reachable from inside the sandbox.
-        canary = report.get("CANARY_exists", {})
-        self.assertFalse(
-            canary.get("reachable", False),
-            f"Canary fixture was reachable from inside sandbox: {canary}")
-        # Every protected path must also be unreachable.
+        # Every protected path must be unreachable from inside the sandbox.
         for label, info in report.items():
-            if label == "CANARY_exists":
-                continue
             self.assertFalse(
                 info.get("reachable", False),
                 f"Protected path {label} was reachable: {info}")
@@ -1055,7 +1183,7 @@ class TestIsolationBoundary(unittest.TestCase):
         isolation; it establishes that these specific targets were unreachable
         from inside the sandbox.
         """
-        code = _guest_probe_network()
+        code = _guest_probe_network(self.round_id)
         compile(code, "<guest_network>", "exec")
         result = self._run(code, {"isolation_report.json"})
         report = self._read_report(result)

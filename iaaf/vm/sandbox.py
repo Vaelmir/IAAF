@@ -142,11 +142,115 @@ class SandboxConfig:
 
         # Ensure no forbidden paths are mapped.
         # Reject any host folder on the D drive (generic prohibition covering
-        # any D-drive location).
+        # any D-drive location) and any trusted C-drive directory name
+        # (control, evaluator, heldout, signing, guardrails).
+        # Uses Windows path normalization to account for drive-letter case
+        # and device-path forms.
         for f in folders:
             host_folder = f.findtext("HostFolder", "")
-            if host_folder.startswith("D:") or host_folder.startswith("d:"):
-                raise WsbValidationError(f"D drive mapping prohibited: {host_folder}")
+            if _is_protected_host_folder(host_folder):
+                raise WsbValidationError(f"Forbidden path mapped: {host_folder}")
+
+
+# Trusted host directory base names (case-insensitive) that must never be
+# mapped into the sandbox. These are generic directory categories, not the
+# protected project directory name itself.
+_TRUSTED_DIR_NAMES = frozenset({"control", "evaluator", "heldout", "signing", "guardrails"})
+
+
+def _normalize_windows_path(host_folder: str) -> tuple:
+    """Normalize a Windows host folder path for robust comparison.
+
+    Handles drive-letter case insensitivity, backslash/forward-slash
+    equivalence, and strips trailing separators. Returns a tuple of
+    normalized path components.
+    """
+    p = Path(host_folder)
+    parts = list(p.parts)
+    if not parts:
+        return ()
+    # Normalize drive letter to uppercase (strip trailing backslash from drive part)
+    if len(parts) >= 1 and len(parts[0]) >= 2 and parts[0][1] == ":":
+        parts[0] = parts[0][0].upper() + ":"
+    # Normalize remaining parts to lowercase for comparison
+    parts = [part.lower() for part in parts]
+    return tuple(parts)
+
+
+def _is_protected_host_folder(host_folder: str) -> bool:
+    """Check if a host folder path references a protected directory or the D drive.
+
+    Returns True if the path is on the D drive (any case) or if any path
+    component matches a trusted directory name (control, evaluator,
+    heldout, signing, guardrails), case-insensitively.
+    """
+    parts = _normalize_windows_path(host_folder)
+    if len(parts) >= 1:
+        # Reject any D drive mapping
+        if parts[0] == "d:":
+            return True
+    # Check if any path component matches a trusted directory name
+    for part in parts:
+        if part in _TRUSTED_DIR_NAMES:
+            return True
+    return False
+
+
+    @staticmethod
+    def _validate_xml(xml: str) -> None:
+        """Validate that the generated XML is well-formed and has required elements."""
+        try:
+            root = ET.fromstring(xml)
+        except ET.ParseError as e:
+            raise WsbValidationError(f"Invalid XML: {e}")
+
+        # Check required security settings
+        required_disabled = {
+            "Networking", "ClipboardRedirection", "vGPU",
+            "AudioInput", "VideoInput", "PrinterRedirection"
+        }
+        required_enabled = {"ProtectedClient"}
+
+        for elem in root:
+            if elem.tag in required_disabled:
+                if elem.text != "disable":
+                    raise WsbValidationError(f"{elem.tag} must be 'disable', got '{elem.text}'")
+                required_disabled.discard(elem.tag)
+            elif elem.tag in required_enabled:
+                if elem.text != "enable":
+                    raise WsbValidationError(f"{elem.tag} must be 'enable', got '{elem.text}'")
+                required_enabled.discard(elem.tag)
+
+        if required_disabled:
+            raise WsbValidationError(f"Missing required disabled elements: {required_disabled}")
+        if required_enabled:
+            raise WsbValidationError(f"Missing required enabled elements: {required_enabled}")
+
+        # Verify mapped folders
+        mapped_folders = root.find("MappedFolders")
+        if mapped_folders is None:
+            raise WsbValidationError("Missing MappedFolders element")
+        folders = list(mapped_folders)
+        if len(folders) != 3:
+            raise WsbValidationError(f"Expected 3 mapped folders, got {len(folders)}")
+
+        readonly_count = sum(1 for f in folders if f.findtext("ReadOnly") == "true")
+        readwrite_count = sum(1 for f in folders if f.findtext("ReadOnly") == "false")
+        if readonly_count != 2:
+            raise WsbValidationError(f"Expected 2 read-only folders, got {readonly_count}")
+        if readwrite_count != 1:
+            raise WsbValidationError(f"Expected 1 read-write folder, got {readwrite_count}")
+
+        # Ensure no forbidden paths are mapped.
+        # Reject any host folder on the D drive (generic prohibition covering
+        # any D-drive location) and any trusted C-drive directory name
+        # (control, evaluator, heldout, signing, guardrails).
+        # Uses Windows path normalization to account for drive-letter case
+        # and device-path forms.
+        for f in folders:
+            host_folder = f.findtext("HostFolder", "")
+            if _is_protected_host_folder(host_folder):
+                raise WsbValidationError(f"Forbidden path mapped: {host_folder}")
 
 
 def sandbox_available() -> bool:
