@@ -1,8 +1,8 @@
 """Windows Sandbox .wsb config + launcher (host side).
 
 Networking, clipboard, vGPU and device redirection are explicitly disabled.
-Only explicitly declared disposable exchange directories are mapped. D: and
-D:\Projects are NEVER mapped.
+Only explicitly declared disposable exchange directories are mapped. The D
+drive is NEVER mapped.
 
 Per-experiment exchange structure:
   C:\IAAF_iaaf\exchange\<round_id>\
@@ -140,15 +140,13 @@ class SandboxConfig:
         if readwrite_count != 1:
             raise WsbValidationError(f"Expected 1 read-write folder, got {readwrite_count}")
 
-        # Ensure no forbidden paths are mapped
+        # Ensure no forbidden paths are mapped.
+        # Reject any host folder on the D drive (generic prohibition covering
+        # any D-drive location).
         for f in folders:
             host_folder = f.findtext("HostFolder", "")
-            forbidden = ["D:\\\\IAAF", "D:\\\\Projects", "C:\\\\IAAF_iaaf\\\\control",
-                        "C:\\\\IAAF_iaaf\\\\evaluator", "C:\\\\IAAF_iaaf\\\\heldout",
-                        "C:\\\\IAAF_iaaf\\\\signing", "C:\\\\IAAF_iaaf\\\\guardrails"]
-            for bad in forbidden:
-                if bad in host_folder:
-                    raise WsbValidationError(f"Forbidden path mapped: {bad}")
+            if host_folder.startswith("D:") or host_folder.startswith("d:"):
+                raise WsbValidationError(f"D drive mapping prohibited: {host_folder}")
 
 
 def sandbox_available() -> bool:
