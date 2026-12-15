@@ -28,8 +28,15 @@
 - Orchestrator integration: `Config.replication` field; `_replicate_round()` runs cross-backend replication after each accepted round and emits `replication_record` events.
 - CLI: `iaaf replication run` and `iaaf replication verify` subcommands.
 
+### Phase 5: Research & Promotion Engine
+- `iaaf/promotion/` package: human-in-the-loop approval gate for verified capsules.
+- `iaaf/promotion/models.py`: `PromotionRecord`, `PromotionDecision`, `BudgetSnapshot`, `InterruptState` data models implementing `iaaf.promotion.v1` schema.
+- `iaaf/promotion/engine.py`: `PromotionEngine` with create/approve/reject promotion decisions (owner-token authorized), budget enforcement with owner override, and enforceable interrupt (D2-B) — stop request + owner-token-cleared stop replacing D2-A's cooperative best-effort interrupt.
+- Orchestrator integration: `Config.promotion` field; promotion gate blocks merge-to-trunk until the owner/operator approves the verified capsule; `auto_approve=true` bypasses for unattended runs.
+- CLI: `iaaf promotion create` / `approve` / `reject` / `list` / `budget` subcommands.
+
 ### Testing
-- 138 tests pass (13 replication, 20 witness, 87 capsule, 4 CLI, 14 orchestrator).
+- 151 tests pass (13 promotion, 13 replication, 20 witness, 87 capsule, 4 CLI, 14 orchestrator).
 
 ## v0.1.9-alpha (released)
 

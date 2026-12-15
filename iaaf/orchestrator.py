@@ -30,6 +30,7 @@ from iaaf.verification.report import ProvisionalReport
 from iaaf.runtime import run_with_timeout
 from iaaf.providers.base import get_provider, ProviderUnavailable
 from iaaf.providers.discovery import build_adapters
+from iaaf.promotion.models import PromotionDecision
 
 METRIC_RE = re.compile(r"metric:\s*(-?\d+(?:\.\d+)?)")
 
@@ -82,6 +83,7 @@ class Config:
     require_domain: bool = False
     witness: Optional[dict] = None  # {witness_id, trust_domain, isolated_from_experimenter, public_key_b64, key_id, private_seed_hex}
     replication: Optional[dict] = None  # {backends: [...], tolerance: float, created_by: str}
+    promotion: Optional[dict] = None  # {owner_token, promotion_dir, auto_approve: bool}
 
     def __post_init__(self):
         self.repo = Path(self.repo)
@@ -138,6 +140,17 @@ class Orchestrator:
         # Replication Engine (Phase 4)
         self.replication_cfg = cfg.replication
         self._last_replication: Optional[dict] = None
+        # Research & Promotion Engine (Phase 5)
+        self.promotion_cfg = cfg.promotion
+        self.promotion_engine: Optional[object] = None
+        self._last_promotion: Optional[dict] = None
+        if self.promotion_cfg is not None:
+            from iaaf.promotion.engine import PromotionEngine
+            self.promotion_engine = PromotionEngine(
+                promotion_dir=Path(self.promotion_cfg.get(
+                    "promotion_dir", str(cfg.repo / ".iaaf/promotion"))),
+                owner_token=self.promotion_cfg.get("owner_token"),
+            )
 
     # ---- helpers -------------------------------------------------------
     def _git(self, *args: str, cwd: Path | None = None):
@@ -333,6 +346,52 @@ class Orchestrator:
             self.last_report = report.to_dict()
 
             if accept:
+                # ---- Promotion gate (Phase 5) ----
+                # If promotion is configured, an accepted round is not merged
+                # to trunk until the owner/operator approves the verified
+                # capsule. With auto_approve=true, merge immediately.
+                auto_approve = bool(self.promotion_cfg and
+                                    self.promotion_cfg.get("auto_approve", False))
+                promotion_approved = True
+                if self.promotion_engine is not None and not auto_approve:
+                    # Find or create a pending promotion record for this round
+                    rec = None
+                    for existing in self.promotion_engine.list_all():
+                        if (existing.capsule_id == rid and
+                                existing.experiment_id == exp_ref):
+                            rec = existing
+                            break
+                    if rec is None:
+                        rec = self.promotion_engine.create_pending(
+                            capsule_id=rid,
+                            experiment_id=exp_ref,
+                            created_by="orchestrator",
+                        )
+                    if rec.decision != PromotionDecision.APPROVED:
+                        promotion_approved = False
+                        self.writer.emit(rid, "round_completed",
+                                         {"status": "pending_promotion",
+                                          "promotion_id": rec.promotion_id,
+                                          "commit": exp_ref,
+                                          "metric": cand_runs[0],
+                                          "G": acc["G"],
+                                          "reason": "awaiting owner approval"})
+                        self.discards += 1
+                        return {"round": rid, "decision": "pending_promotion",
+                                "promotion_id": rec.promotion_id,
+                                "commit": exp_ref, "G": acc["G"]}
+
+                if not promotion_approved:
+                    # Should not reach here, but fail closed.
+                    self.writer.emit(rid, "round_completed",
+                                     {"status": "discard",
+                                      "reason": "promotion_not_approved",
+                                      "commit": exp_ref})
+                    self._discard(exp, wt_path)
+                    self.discards += 1
+                    return {"round": rid, "decision": "discard",
+                            "reason": "promotion_not_approved"}
+
                 try:
                     base_ref = self._git("symbolic-ref", "HEAD").stdout.strip()
                     if not base_ref:

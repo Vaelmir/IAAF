@@ -855,6 +855,106 @@ def cmd_replication_verify(args) -> int:
     return EXIT_OK
 
 
+def cmd_promotion_create(args) -> int:
+    """Create a pending promotion record for a verified capsule."""
+    from iaaf.promotion.engine import PromotionEngine
+
+    engine = PromotionEngine(
+        promotion_dir=Path(".iaaf/promotion"),
+        owner_token=None,
+    )
+    rec = engine.create_pending(
+        capsule_id=args.capsule_id,
+        experiment_id=args.experiment_id,
+        created_by=args.created_by,
+    )
+    print(f"Promotion record created: {rec.promotion_id}")
+    print(f"  Capsule:      {rec.capsule_id}")
+    print(f"  Experiment:   {rec.experiment_id}")
+    print(f"  Decision:     {rec.decision}")
+    print(f"  Created at:   {rec.created_at}")
+    print(f"  Created by:   {rec.created_by}")
+    return EXIT_OK
+
+
+def cmd_promotion_approve(args) -> int:
+    """Approve a pending promotion (requires owner token)."""
+    from iaaf.promotion.engine import PromotionEngine
+
+    engine = PromotionEngine(
+        promotion_dir=Path(".iaaf/promotion"),
+        owner_token=None,
+    )
+    rec = engine.approve(
+        promotion_id=args.promotion_id,
+        owner_token=args.owner_token,
+        reason=args.reason,
+        reviewed_by=args.reviewed_by,
+    )
+    if rec is None:
+        print(f"error: could not approve promotion {args.promotion_id} "
+              f"(not found, already decided, or invalid owner token)",
+              file=sys.stderr)
+        return 1
+    print(f"Promotion approved: {rec.promotion_id}")
+    print(f"  Decision:   {rec.decision}")
+    print(f"  Reviewed at: {rec.reviewed_at}")
+    print(f"  Reviewed by: {rec.reviewed_by}")
+    return EXIT_OK
+
+
+def cmd_promotion_reject(args) -> int:
+    """Reject a pending promotion (requires owner token)."""
+    from iaaf.promotion.engine import PromotionEngine
+
+    engine = PromotionEngine(
+        promotion_dir=Path(".iaaf/promotion"),
+        owner_token=None,
+    )
+    rec = engine.reject(
+        promotion_id=args.promotion_id,
+        owner_token=args.owner_token,
+        reason=args.reason,
+        reviewed_by=args.reviewed_by,
+    )
+    if rec is None:
+        print(f"error: could not reject promotion {args.promotion_id} "
+              f"(not found, already decided, or invalid owner token)",
+              file=sys.stderr)
+        return 1
+    print(f"Promotion rejected: {rec.promotion_id}")
+    print(f"  Decision:   {rec.decision}")
+    print(f"  Reviewed at: {rec.reviewed_at}")
+    print(f"  Reviewed by: {rec.reviewed_by}")
+    return EXIT_OK
+
+
+def cmd_promotion_list(args) -> int:
+    """List promotion records."""
+    from iaaf.promotion.engine import PromotionEngine
+
+    engine = PromotionEngine(
+        promotion_dir=Path(".iaaf/promotion"),
+        owner_token=None,
+    )
+    records = engine.list_pending() if args.pending else engine.list_all()
+    if not records:
+        print("No promotion records.")
+        return EXIT_OK
+    for rec in records:
+        print(f"{rec.promotion_id:16s} {rec.decision:12s} "
+              f"capsule={rec.capsule_id} exp={rec.experiment_id} "
+              f"reviewed={rec.reviewed_by or '-'}")
+    return EXIT_OK
+
+
+def cmd_promotion_budget(args) -> int:
+    """Show budget snapshot (placeholder — requires a ledger)."""
+    print("Budget snapshot: not yet integrated with a live ledger.")
+    print("Use 'iaaf run' with promotion config to track budget per round.")
+    return EXIT_OK
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="iaaf",
         description="IAAF: Proof-Carrying Autonomous Experimentation",
@@ -992,6 +1092,37 @@ def build_parser() -> argparse.ArgumentParser:
     rep_verify = rep_sub.add_parser("verify", help="verify a replication record structure")
     rep_verify.add_argument("replication_record", help="path to replication record JSON")
     rep_verify.set_defaults(func=cmd_replication_verify)
+
+    # ---- Promotion subcommands ----
+    prom = sub.add_parser("promotion", help="Research & Promotion Engine operations")
+    prom_sub = prom.add_subparsers(dest="promotion_cmd", required=True)
+
+    prom_create = prom_sub.add_parser("create", help="create a pending promotion record for a capsule")
+    prom_create.add_argument("capsule_id", help="capsule identity to promote")
+    prom_create.add_argument("experiment_id", help="experiment identity this promotion is bound to")
+    prom_create.add_argument("--created-by", default="operator", help="identity creating the promotion record")
+    prom_create.set_defaults(func=cmd_promotion_create)
+
+    prom_approve = prom_sub.add_parser("approve", help="approve a pending promotion (requires owner token)")
+    prom_approve.add_argument("promotion_id", help="promotion record ID")
+    prom_approve.add_argument("--owner-token", required=True, help="owner token for authorization")
+    prom_approve.add_argument("--reason", default="", help="approval reason")
+    prom_approve.add_argument("--reviewed-by", default="operator", help="identity reviewing")
+    prom_approve.set_defaults(func=cmd_promotion_approve)
+
+    prom_reject = prom_sub.add_parser("reject", help="reject a pending promotion (requires owner token)")
+    prom_reject.add_argument("promotion_id", help="promotion record ID")
+    prom_reject.add_argument("--owner-token", required=True, help="owner token for authorization")
+    prom_reject.add_argument("--reason", default="", help="rejection reason")
+    prom_reject.add_argument("--reviewed-by", default="operator", help="identity reviewing")
+    prom_reject.set_defaults(func=cmd_promotion_reject)
+
+    prom_list = prom_sub.add_parser("list", help="list promotion records")
+    prom_list.add_argument("--pending", action="store_true", help="show only pending promotions")
+    prom_list.set_defaults(func=cmd_promotion_list)
+
+    prom_budget = prom_sub.add_parser("budget", help="show budget snapshot")
+    prom_budget.set_defaults(func=cmd_promotion_budget)
 
     return p
 
