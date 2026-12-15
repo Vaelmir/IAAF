@@ -13,6 +13,13 @@
 - Orchestrator integration: `Config.witness` field; `_observe_with_witness()` records witness observations during each round and emits `witness_attestation` events.
 - Capsule schema support: `witness_attestation` evidence type (`iaaf.witness_attestation.v1`) added to `_EVIDENCE_SCHEMA_BY_TYPE` and `_EVIDENCE_FIELDS`.
 
+### Phase 3: Claim-specific assurance vector
+- `iaaf/verification/assurance.py`: `compute_assurance_vector()` computes per-dimension assurance statuses (VERIFIED/INFERRED/UNKNOWN/BLOCKED/CONTRADICTED) for all 12 dimensions per IAAF Assurance Model §2-3; `compute_claim_verdict()` applies the verdict-strength rule (overall never stronger than weakest required dimension); `verdict_strength_rule()` formalizes the weakest-dimension cap.
+- Witness-backed dimensions upgraded: `execution_identity`, `execution_isolation`, `confidentiality`, `witness_trustworthiness` are VERIFIED when a valid independently-signed witness attestation exists with `isolated_from_experimenter=true`; otherwise UNKNOWN.
+- `artifact_integrity` VERIFIED on SHA-256 artifact verification; `signature_validity` VERIFIED on valid Ed25519 signature with trusted signer.
+- `iaaf capsule verify --witness-key` CLI option to supply the witness Ed25519 public key for verifying witness attestations in capsules.
+- `verify_capsule_integrity()` accepts optional `witness_public_key` parameter; per-dimension statuses now computed via `compute_assurance_vector`.
+
 ### Testing
 - 125 tests pass (20 witness, 87 capsule, 4 CLI, 14 orchestrator).
 

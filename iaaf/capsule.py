@@ -780,10 +780,18 @@ def extract_capsule_archive(data: bytes) -> tuple[Capsule, dict[str, bytes], dic
 
 def verify_capsule_integrity(capsule: Capsule, evidence_files: dict[str, bytes],
                              artifact_files: dict[str, bytes],
-                             trust_policy: TrustPolicy) -> dict[str, Any]:
+                             trust_policy: TrustPolicy,
+                             witness_public_key: bytes | None = None) -> dict[str, Any]:
     """Verify capsule integrity against evidence files and trust policy.
 
     Returns a verification report dict with per-dimension statuses.
+
+    Args:
+        witness_public_key: Optional witness Ed25519 public key. When
+            provided, the verifier checks any witness_attestation evidence
+            in the capsule and upgrades witness-backed dimensions
+            (execution_identity, execution_isolation, confidentiality,
+            witness_trustworthiness) accordingly.
     """
     report: dict[str, Any] = {
         "capsule_id": capsule.capsule_id,
@@ -1210,34 +1218,16 @@ def verify_capsule_integrity(capsule: Capsule, evidence_files: dict[str, bytes],
     if not report["evidence_valid"]:
         report["artifacts_valid"] = False
 
-    # 5. Compute per-dimension assurance statuses
-    dimensions = {}
-    for dim in DIMENSIONS:
-        dim_status = _compute_dimension_status(
-            dim, capsule, report, trust_policy)
-        dimensions[dim] = dim_status
-    report["dimensions"] = dimensions
+    # 5. Compute per-dimension assurance statuses (claim-specific assurance vector)
+    from iaaf.verification.assurance import compute_assurance_vector
+    dimensions = compute_assurance_vector(capsule, report, trust_policy,
+                                          witness_public_key=witness_public_key)
+    report["dimensions"] = {d: s.to_dict() for d, s in dimensions.items()}
 
-    # 5. Overall status: never stronger than weakest required dimension
-    # For v0.1: overall is VERIFIED only if signature, artifacts, evidence,
-    # and all critical dimensions are VERIFIED. If any critical dimension is
-    # UNKNOWN, overall is UNKNOWN (we verified what we could, but cannot
-    # claim the experiment itself is verified). BLOCKED is reserved for
-    # active verification failure (bad signature, untrusted signer).
-    critical = ("artifact_integrity", "execution_identity",
-                "evaluator_independence", "measurement_validity")
-    overall = "VERIFIED"
-    for dim in critical:
-        st = dimensions.get(dim, {}).get("status", "UNKNOWN")
-        if st == "CONTRADICTED":
-            overall = "CONTRADICTED"
-            break
-        if st == "UNKNOWN":
-            overall = "UNKNOWN"
-            break
-        if st == "INFERRED":
-            overall = "INFERRED"
-            break
+    # 5b. Overall status: never stronger than weakest required dimension
+    from iaaf.verification.assurance import verdict_strength_rule, _rank
+    overall = verdict_strategy_overall(report, dimensions)
+
     # Active verification failures override everything
     if not report["signature_valid"] or not report["signer_trusted"]:
         overall = "BLOCKED"
@@ -1255,90 +1245,31 @@ def verify_capsule_integrity(capsule: Capsule, evidence_files: dict[str, bytes],
     return report
 
 
-def _compute_dimension_status(dim: str, capsule: Capsule,
-                              report: dict[str, Any],
-                              trust_policy: TrustPolicy) -> dict[str, Any]:
-    """Compute assurance status for a single dimension."""
-    result = {"status": "UNKNOWN", "evidence": [], "limitations": []}
-
-    # NOTE: assurance_verdicts embedded in the capsule are treated as
-    # assertions by the capsule author, NOT as independently verified facts.
-    # The verifier must not promote a capsule-supplied VERIFIED verdict into
-    # its own conclusion without independently verifying the supporting
-    # evidence and authority. Embedded verdicts are recorded for transparency
-    # but do not influence the dimension status computed below.
-
-    # Derive status from independently verified evidence only.
-    # Find artifact manifest by schema
-    artifact_manifest = None
-    for ev_obj in capsule.evidence_objects.values():
-        if isinstance(ev_obj, dict) and ev_obj.get("schema") == "iaaf.artifact.v1":
-            artifact_manifest = ev_obj
+def verdict_strategy_overall(report: dict[str, Any],
+                             dimensions: dict[str, Any]) -> str:
+    """Compute overall status via verdict-strength rule over dimensions."""
+    from iaaf.verification.assurance import DimensionStatus
+    critical = ("artifact_integrity", "execution_identity",
+                "evaluator_independence", "measurement_validity")
+    overall = "VERIFIED"
+    for dim in critical:
+        entry = dimensions.get(dim)
+        if entry is None:
+            st = "UNKNOWN"
+        elif isinstance(entry, DimensionStatus):
+            st = entry.status
+        else:
+            st = entry.get("status", "UNKNOWN")
+        if st == "CONTRADICTED":
+            overall = "CONTRADICTED"
             break
-
-    if dim == "artifact_integrity":
-        if report["artifacts_valid"]:
-            result["status"] = "VERIFIED"
-        else:
-            result["status"] = "CONTRADICTED"
-        result["limitations"].append("Verifies artifact hashes only, not execution correctness")
-    elif dim == "execution_identity":
-        # Self-reported execution identity cannot be VERIFIED without
-        # an independent witness. Evidence object presence only confirms
-        # the capsule contains a claim about identity, not that it is true.
-        result["status"] = "UNKNOWN"
-        result["limitations"].append(
-            "No independent execution witness in v0.1; identity claim not independently observed")
-    elif dim == "evaluator_independence":
-        # A self-signed evaluator attestation does not prove independence.
-        result["status"] = "UNKNOWN"
-        result["limitations"].append(
-            "No independent evaluator witness in v0.1; evaluator integrity not independently established")
-    elif dim == "signature_validity":
-        if report["signature_valid"] and report["signer_trusted"]:
-            result["status"] = "VERIFIED"
-        else:
-            result["status"] = "BLOCKED"
-    elif dim == "execution_isolation":
-        # No independent witness in v0.1
-        result["status"] = "UNKNOWN"
-        result["limitations"].append(
-            "No independent execution witness in v0.1; isolation not independently observed")
-    elif dim == "confidentiality":
-        result["status"] = "UNKNOWN"
-        result["limitations"].append("Confidentiality not claimed in v0.1")
-    elif dim == "measurement_validity":
-        # Self-reported metric values cannot be VERIFIED without
-        # an independent evaluator witness.
-        result["status"] = "UNKNOWN"
-        result["limitations"].append(
-            "No independent evaluator witness in v0.1; measurement not independently observed")
-    elif dim == "reproducibility":
-        if capsule.replication_records:
-            result["status"] = "VERIFIED"
-        else:
-            result["status"] = "UNKNOWN"
-        result["limitations"].append("No cross-backend replication in v0.1")
-    elif dim == "witness_trustworthiness":
-        result["status"] = "UNKNOWN"
-        result["limitations"].append("No independent witness in v0.1")
-    elif dim == "authorization_validity":
-        # Self-issued grant cannot prove authorization validity independently.
-        result["status"] = "UNKNOWN"
-        result["limitations"].append(
-            "No independent authorization witness in v0.1; grant self-reported")
-    elif dim == "source_provenance":
-        # Self-reported source provenance cannot be VERIFIED independently.
-        result["status"] = "UNKNOWN"
-        result["limitations"].append(
-            "No independent source witness in v0.1; provenance self-reported")
-    elif dim == "statistical_confidence":
-        # Self-reported statistics cannot be VERIFIED independently.
-        result["status"] = "UNKNOWN"
-        result["limitations"].append(
-            "No independent statistics witness in v0.1; confidence not independently established")
-
-    return result
+        if st == "UNKNOWN":
+            overall = "UNKNOWN"
+            break
+        if st == "INFERRED":
+            overall = "INFERRED"
+            break
+    return overall
 
 
 def format_assurance_report(report: dict[str, Any]) -> str:

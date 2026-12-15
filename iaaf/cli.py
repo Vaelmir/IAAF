@@ -6,6 +6,7 @@ Commands: run, status, inspect, verify, capsule.
 from __future__ import annotations
 
 import argparse
+import base64
 import json
 import os
 import sys
@@ -28,6 +29,25 @@ Exit codes:
   1  capsule error
   2  preflight/validation error
 """
+
+
+def _parse_witness_key(args) -> bytes | None:
+    """Parse the --witness-key argument into raw 32-byte Ed25519 public key.
+
+    Accepts base64 (44 chars) or hex (64 chars). Returns None if not provided.
+    """
+    raw = getattr(args, "witness_key", None)
+    if not raw:
+        return None
+    raw = raw.strip()
+    try:
+        if len(raw) == 44:
+            return base64.b64decode(raw, validate=True)
+        return bytes.fromhex(raw)
+    except Exception:
+        print(f"error: invalid witness key (expected base64 or hex): {raw!r}",
+              file=sys.stderr)
+        return None
 
 
 def _cfg(args) -> Config:
@@ -566,7 +586,9 @@ def cmd_capsule_verify(args) -> int:
         return 1
 
     report = capsule_mod.verify_capsule_integrity(
-        capsule, evidence_files, artifact_files, trust_policy)
+        capsule, evidence_files, artifact_files, trust_policy,
+        witness_public_key=_parse_witness_key(args),
+    )
 
     if args.format == "json":
         print(json.dumps(report, indent=2, sort_keys=True))
@@ -833,6 +855,8 @@ def build_parser() -> argparse.ArgumentParser:
                             help="path to trust policy JSON file")
     cap_verify.add_argument("--format", "-f", choices=["text", "json"], default="text",
                             help="output format (default: text)")
+    cap_verify.add_argument("--witness-key", default=None,
+                            help="witness Ed25519 public key (base64 or hex) to verify witness attestations")
     cap_verify.set_defaults(func=cmd_capsule_verify)
 
     cap_inspect = cap_sub.add_parser("inspect", help="inspect capsule contents")
