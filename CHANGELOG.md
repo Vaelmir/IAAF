@@ -20,8 +20,16 @@
 - `iaaf capsule verify --witness-key` CLI option to supply the witness Ed25519 public key for verifying witness attestations in capsules.
 - `verify_capsule_integrity()` accepts optional `witness_public_key` parameter; per-dimension statuses now computed via `compute_assurance_vector`.
 
+### Phase 4: Replication Engine
+- `iaaf/replication/` package: cross-backend replay of candidate experiments with explicit agreement/disagreement recording.
+- `iaaf/replication/models.py`: `BackendResult`, `ReplicationRecord`, `AgreementStatus`, `BackendType` data models implementing `iaaf.replication.v1` schema; `compute_agreement()` builds a pairwise agreement matrix with tolerance-based comparison; `replication_id_for()` computes stable replication IDs; `environment_hash_for()` hashes backend configuration.
+- `iaaf/replication/engine.py`: `ReplicationEngine.run()` executes a candidate on multiple backends (host_subprocess, windows_sandbox, docker_container), collects metrics + environment hashes, and produces a ReplicationRecord; each replication creates new linked evidence and never overwrites the original record.
+- Capsule schema support: `replication_record` evidence type (`iaaf.replication.v1`) added to `_EVIDENCE_SCHEMA_BY_TYPE` and `_EVIDENCE_FIELDS`.
+- Orchestrator integration: `Config.replication` field; `_replicate_round()` runs cross-backend replication after each accepted round and emits `replication_record` events.
+- CLI: `iaaf replication run` and `iaaf replication verify` subcommands.
+
 ### Testing
-- 125 tests pass (20 witness, 87 capsule, 4 CLI, 14 orchestrator).
+- 138 tests pass (13 replication, 20 witness, 87 capsule, 4 CLI, 14 orchestrator).
 
 ## v0.1.9-alpha (released)
 

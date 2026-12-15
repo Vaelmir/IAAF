@@ -769,7 +769,91 @@ def cmd_witness_verify(args) -> int:
     return EXIT_OK if ok else 1
 
 
-# ---- Argument parser ----------------------------------------------------
+def cmd_replication_run(args) -> int:
+    """Run cross-backend replication of a candidate experiment."""
+    import hashlib
+
+    from iaaf.replication.engine import ReplicationEngine
+    from iaaf.replication.models import (
+        BackendType,
+    )
+
+    # Load candidate code
+    if args.candidate_file:
+        candidate_code = Path(args.candidate_file).read_text(encoding="utf-8")
+    else:
+        candidate_code = args.candidate
+
+    backends = [b.strip() for b in args.backends.split(",") if b.strip()]
+    for b in backends:
+        if b not in (BackendType.HOST_SUBPROCESS,
+                     BackendType.WINDOWS_SANDBOX,
+                     BackendType.DOCKER_CONTAINER):
+            print(f"error: unknown backend type: {b}", file=sys.stderr)
+            return 1
+
+    engine = ReplicationEngine(timeout_s=300,
+                               tolerance=args.tolerance)
+    record = engine.run(
+        candidate_code=candidate_code,
+        experiment_id=args.experiment_id,
+        original_capsule_id=args.original_capsule_id,
+        backends=backends,
+        created_by="iaaf-cli",
+    )
+
+    out_path = Path(args.output)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    out_path.write_text(json.dumps(record.to_dict(), indent=2, sort_keys=True))
+
+    print(f"Replication record: {out_path}")
+    print(f"  Replication ID:  {record.replication_id}")
+    print(f"  Experiment:      {record.experiment_id}")
+    print(f"  Overall:         {record.overall_agreement}")
+    print(f"  Backends:        {len(record.backends)}")
+    for b in record.backends:
+        print(f"    {b.backend_type}: metric={b.metric_value}, "
+              f"status={b.terminal_status}")
+    return EXIT_OK
+
+
+def cmd_replication_verify(args) -> int:
+    """Verify a replication record structure."""
+    rec_path = Path(args.replication_record)
+    if not rec_path.exists():
+        print(f"error: replication record not found: {rec_path}", file=sys.stderr)
+        return 1
+
+    try:
+        rec = json.loads(rec_path.read_text(encoding="utf-8"))
+    except (json.JSONDecodeError, OSError) as e:
+        print(f"error: invalid replication record JSON: {e}", file=sys.stderr)
+        return 1
+
+    if rec.get("schema") != "iaaf.replication.v1":
+        print(f"error: not a replication record (schema={rec.get('schema')!r})",
+              file=sys.stderr)
+        return 1
+
+    required = ("replication_id", "experiment_id", "created_at", "created_by",
+                "backends", "agreement_matrix", "overall_agreement")
+    missing = [f for f in required if f not in rec]
+    if missing:
+        print(f"error: missing fields: {', '.join(missing)}", file=sys.stderr)
+        return 1
+
+    if rec["overall_agreement"] not in ("agree", "disagree", "inconclusive"):
+        print(f"error: invalid overall_agreement: {rec['overall_agreement']!r}",
+              file=sys.stderr)
+        return 1
+
+    print(f"Replication record: VALID")
+    print(f"  Replication ID:  {rec['replication_id']}")
+    print(f"  Experiment:      {rec['experiment_id']}")
+    print(f"  Overall:         {rec['overall_agreement']}")
+    print(f"  Backends:        {len(rec['backends'])}")
+    return EXIT_OK
+
 
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="iaaf",
@@ -890,6 +974,24 @@ def build_parser() -> argparse.ArgumentParser:
     wit_verify.add_argument("attestation", help="path to witness attestation JSON")
     wit_verify.add_argument("--public-key", required=True, help="witness Ed25519 public key (base64 or hex)")
     wit_verify.set_defaults(func=cmd_witness_verify)
+
+    # ---- Replication subcommands ----
+    rep = sub.add_parser("replication", help="Cross-backend replication engine")
+    rep_sub = rep.add_subparsers(dest="replication_cmd", required=True)
+
+    rep_run = rep_sub.add_parser("run", help="run cross-backend replication of a candidate")
+    rep_run.add_argument("experiment_id", help="experiment identity this replication is bound to")
+    rep_run.add_argument("--candidate", required=True, help="Python source to execute (must print 'metric: <value>')")
+    rep_run.add_argument("--candidate-file", default=None, help="path to Python source file (alternative to --candidate)")
+    rep_run.add_argument("--original-capsule-id", default=None, help="source capsule ID this replication is linked to")
+    rep_run.add_argument("--backends", default="host_subprocess", help="comma-separated backend types (host_subprocess,windows_sandbox,docker_container)")
+    rep_run.add_argument("--tolerance", type=float, default=1e-9, help="metric agreement tolerance")
+    rep_run.add_argument("--output", "-o", default="replication_record.json", help="output replication record path")
+    rep_run.set_defaults(func=cmd_replication_run)
+
+    rep_verify = rep_sub.add_parser("verify", help="verify a replication record structure")
+    rep_verify.add_argument("replication_record", help="path to replication record JSON")
+    rep_verify.set_defaults(func=cmd_replication_verify)
 
     return p
 

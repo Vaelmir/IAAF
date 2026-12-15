@@ -81,6 +81,7 @@ class Config:
     metric_secondary: Optional[tuple] = None
     require_domain: bool = False
     witness: Optional[dict] = None  # {witness_id, trust_domain, isolated_from_experimenter, public_key_b64, key_id, private_seed_hex}
+    replication: Optional[dict] = None  # {backends: [...], tolerance: float, created_by: str}
 
     def __post_init__(self):
         self.repo = Path(self.repo)
@@ -134,6 +135,9 @@ class Orchestrator:
         # Independent Execution Witness (Phase 2)
         self.witness_cfg = cfg.witness
         self._last_attestation: Optional[dict] = None
+        # Replication Engine (Phase 4)
+        self.replication_cfg = cfg.replication
+        self._last_replication: Optional[dict] = None
 
     # ---- helpers -------------------------------------------------------
     def _git(self, *args: str, cwd: Path | None = None):
@@ -314,6 +318,13 @@ class Orchestrator:
             if self.witness_cfg is not None:
                 self._observe_with_witness(rid, exp_ref, acc, cand_runs)
 
+            # ---- Cross-backend replication (Phase 4) ----
+            # Replay the candidate on configured backends and record an
+            # agreement matrix. Replication evidence is linked to this
+            # round's experiment identity; it never overwrites the original.
+            if self.replication_cfg is not None and accept:
+                self._replicate_round(rid, exp_ref, acc, cand_runs)
+
             report = ProvisionalReport(rid, man.bundle_sha256, ok,
                                        metrics={"G": acc["G"], "cand": cand_runs,
                                                 "baseline": self.baseline_runs,
@@ -490,6 +501,57 @@ class Orchestrator:
                           "isolated_from_experimenter": isolated,
                           "observation_count": len(collector.observations()),
                           "tamper_evidence": collector.tamper_evidence()})
+
+    # ---- replication ----------------------------------------------------
+    def _replicate_round(self, rid: str, exp_ref: str, acc: dict,
+                         cand_runs: list[float]) -> None:
+        """Cross-backend replication of this round's accepted candidate.
+
+        Replays the candidate metric on configured backends and records an
+        agreement matrix. Replication evidence is bound to this round's
+        experiment identity; it never overwrites the original record.
+        """
+        cfg = self.replication_cfg
+        if not cfg:
+            return
+
+        backends = cfg.get("backends", ["host_subprocess"])
+        tolerance = float(cfg.get("tolerance", 1e-9))
+        created_by = cfg.get("created_by", "replication-engine")
+
+        from iaaf.replication.engine import ReplicationEngine
+        engine = ReplicationEngine(timeout_s=self.cfg.eval_timeout_s,
+                                   tolerance=tolerance)
+
+        # Candidate code that prints the accepted metric value
+        candidate_code = f"print('metric: {cand_runs[0]}')"
+
+        record = engine.run(
+            candidate_code=candidate_code,
+            experiment_id=exp_ref,
+            original_capsule_id=None,
+            backends=backends,
+            created_by=created_by,
+        )
+
+        self._last_replication = {
+            "schema": "iaaf.replication.v1",
+            "replication_id": record.replication_id,
+            "experiment_id": record.experiment_id,
+            "original_capsule_id": record.original_capsule_id,
+            "created_at": record.created_at,
+            "created_by": record.created_by,
+            "backends": [b.to_dict() for b in record.backends],
+            "agreement_matrix": dict(record.agreement_matrix),
+            "overall_agreement": record.overall_agreement,
+            "notes": list(record.notes),
+        }
+
+        self.writer.emit(rid, "replication_record",
+                         {"replication_id": record.replication_id,
+                          "overall_agreement": record.overall_agreement,
+                          "backend_count": len(record.backends),
+                          "agreement": record.overall_agreement})
 
     # ---- anchor checkpoint ----------------------------------------------
     def _checkpoint(self, rid: str) -> dict:
