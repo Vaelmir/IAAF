@@ -178,7 +178,7 @@ def cmd_capsule_create(args) -> int:
     experiment_id = meta.get("experiment_id") or capsule_mod._new_id()
     sealed_by = meta.get("sealed_by", "iaaf-cli")
     disclaimer = meta.get("disclaimer",
-        "PROVISIONAL (v0.1.0-alpha). Artifact integrity verified. "
+        "PROVISIONAL (v0.1.10-alpha). Artifact integrity verified. "
         "No independent execution witness. Confidentiality not claimed. "
         "No universal isolation guarantee.")
 
@@ -380,7 +380,7 @@ def cmd_capsule_seal(args) -> int:
     experiment_id = meta.get("experiment_id") or capsule_mod._new_id()
     sealed_by = meta.get("sealed_by", "iaaf-cli")
     disclaimer = meta.get("disclaimer",
-        "SEALED (v0.1.9-alpha). This capsule is immutable after sealing. "
+        "SEALED (v0.1.10-alpha). This capsule is immutable after sealing. "
         "Verification is offline and independent of the original experimenter. "
         "Assurance is claim-specific; no global security score is issued. "
         "Artifact integrity is verified; execution identity, isolation, "
@@ -860,8 +860,7 @@ def cmd_promotion_create(args) -> int:
     from iaaf.promotion.engine import PromotionEngine
 
     engine = PromotionEngine(
-        promotion_dir=Path(".iaaf/promotion"),
-        owner_token=None,
+        promotion_dir=Path(args.repo) / ".iaaf" / "promotion",
     )
     rec = engine.create_pending(
         capsule_id=args.capsule_id,
@@ -882,8 +881,8 @@ def cmd_promotion_approve(args) -> int:
     from iaaf.promotion.engine import PromotionEngine
 
     engine = PromotionEngine(
-        promotion_dir=Path(".iaaf/promotion"),
-        owner_token=None,
+        promotion_dir=Path(args.repo) / ".iaaf" / "promotion",
+        owner_token=args.owner_token,
     )
     rec = engine.approve(
         promotion_id=args.promotion_id,
@@ -908,8 +907,8 @@ def cmd_promotion_reject(args) -> int:
     from iaaf.promotion.engine import PromotionEngine
 
     engine = PromotionEngine(
-        promotion_dir=Path(".iaaf/promotion"),
-        owner_token=None,
+        promotion_dir=Path(args.repo) / ".iaaf" / "promotion",
+        owner_token=args.owner_token,
     )
     rec = engine.reject(
         promotion_id=args.promotion_id,
@@ -934,8 +933,7 @@ def cmd_promotion_list(args) -> int:
     from iaaf.promotion.engine import PromotionEngine
 
     engine = PromotionEngine(
-        promotion_dir=Path(".iaaf/promotion"),
-        owner_token=None,
+        promotion_dir=Path(args.repo) / ".iaaf" / "promotion",
     )
     records = engine.list_pending() if args.pending else engine.list_all()
     if not records:
@@ -949,9 +947,16 @@ def cmd_promotion_list(args) -> int:
 
 
 def cmd_promotion_budget(args) -> int:
-    """Show budget snapshot (placeholder — requires a ledger)."""
-    print("Budget snapshot: not yet integrated with a live ledger.")
-    print("Use 'iaaf run' with promotion config to track budget per round.")
+    """Show budget snapshot from a live ledger."""
+    from iaaf.policy.budget import BudgetLedger
+    from iaaf.promotion.engine import PromotionEngine
+
+    engine = PromotionEngine(
+        promotion_dir=Path(args.repo) / ".iaaf" / "promotion",
+    )
+    ledger = BudgetLedger()
+    snap = engine.budget_snapshot(ledger)
+    print(json.dumps(snap.to_dict(), indent=2))
     return EXIT_OK
 
 
@@ -1100,12 +1105,14 @@ def build_parser() -> argparse.ArgumentParser:
     prom_create = prom_sub.add_parser("create", help="create a pending promotion record for a capsule")
     prom_create.add_argument("capsule_id", help="capsule identity to promote")
     prom_create.add_argument("experiment_id", help="experiment identity this promotion is bound to")
+    prom_create.add_argument("--repo", default=".", help="repository root (default: current directory)")
     prom_create.add_argument("--created-by", default="operator", help="identity creating the promotion record")
     prom_create.set_defaults(func=cmd_promotion_create)
 
     prom_approve = prom_sub.add_parser("approve", help="approve a pending promotion (requires owner token)")
     prom_approve.add_argument("promotion_id", help="promotion record ID")
     prom_approve.add_argument("--owner-token", required=True, help="owner token for authorization")
+    prom_approve.add_argument("--repo", default=".", help="repository root (default: current directory)")
     prom_approve.add_argument("--reason", default="", help="approval reason")
     prom_approve.add_argument("--reviewed-by", default="operator", help="identity reviewing")
     prom_approve.set_defaults(func=cmd_promotion_approve)
@@ -1113,15 +1120,18 @@ def build_parser() -> argparse.ArgumentParser:
     prom_reject = prom_sub.add_parser("reject", help="reject a pending promotion (requires owner token)")
     prom_reject.add_argument("promotion_id", help="promotion record ID")
     prom_reject.add_argument("--owner-token", required=True, help="owner token for authorization")
+    prom_reject.add_argument("--repo", default=".", help="repository root (default: current directory)")
     prom_reject.add_argument("--reason", default="", help="rejection reason")
     prom_reject.add_argument("--reviewed-by", default="operator", help="identity reviewing")
     prom_reject.set_defaults(func=cmd_promotion_reject)
 
     prom_list = prom_sub.add_parser("list", help="list promotion records")
     prom_list.add_argument("--pending", action="store_true", help="show only pending promotions")
+    prom_list.add_argument("--repo", default=".", help="repository root (default: current directory)")
     prom_list.set_defaults(func=cmd_promotion_list)
 
     prom_budget = prom_sub.add_parser("budget", help="show budget snapshot")
+    prom_budget.add_argument("--repo", default=".", help="repository root (default: current directory)")
     prom_budget.set_defaults(func=cmd_promotion_budget)
 
     return p

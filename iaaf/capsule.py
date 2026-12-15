@@ -48,6 +48,7 @@ DIMENSIONS = (
     "statistical_confidence",
     "reproducibility",
     "witness_trustworthiness",
+    "signature_validity",
 )
 
 
@@ -1222,13 +1223,13 @@ def verify_capsule_integrity(capsule: Capsule, evidence_files: dict[str, bytes],
 
     # 5. Compute per-dimension assurance statuses (claim-specific assurance vector)
     from iaaf.verification.assurance import compute_assurance_vector
-    dimensions = compute_assurance_vector(capsule, report, trust_policy,
+    dimensions = compute_assurance_vector(capsule, report,
                                           witness_public_key=witness_public_key)
     report["dimensions"] = {d: s.to_dict() for d, s in dimensions.items()}
 
     # 5b. Overall status: never stronger than weakest required dimension
     from iaaf.verification.assurance import verdict_strength_rule, _rank
-    overall = verdict_strategy_overall(report, dimensions)
+    overall = verdict_strength_rule(dimensions)
 
     # Active verification failures override everything
     if not report["signature_valid"] or not report["signer_trusted"]:

@@ -227,7 +227,6 @@ def _witness_observes_network(capsule) -> bool:
 def compute_assurance_vector(
     capsule,
     report: dict[str, Any],
-    trust_policy,
     witness_public_key: bytes | None = None,
 ) -> dict[str, DimensionStatus]:
     """Compute per-dimension assurance statuses for a capsule.
