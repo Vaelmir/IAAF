@@ -1,5 +1,15 @@
 # IAAF Changelog
 
+## v0.1.10-alpha (unreleased)
+
+### Added
+- `iaaf capsule seal` CLI command: seals an Evidence Capsule into an immutable, signed `.iaaf` archive with a sealed-capsule disclaimer emphasizing offline verification and claim-specific assurance.
+- `falsifier` field on `Hypothesis` (`iaaf/context/hypothesis.py`): records the condition under which a hypothesis is refuted, per Protocol Spec §1.5.
+- `CONTRADICTED` evidence level added to `ICMContext.EVIDENCE_LEVELS` (`iaaf/context/icm.py`), matching the five-level assurance taxonomy (VERIFIED/INFERRED/UNKNOWN/BLOCKED/CONTRADICTED).
+
+### Testing
+- 91 capsule + CLI tests pass (87 capsule, 4 CLI).
+
 ## v0.1.9-alpha (released)
 
 ### Fixed

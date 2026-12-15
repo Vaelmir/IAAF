@@ -9,3 +9,5 @@ build/
 .iaaf/
 *.exe
 *.iaaf
+
+runtime-snapshot-*.zip

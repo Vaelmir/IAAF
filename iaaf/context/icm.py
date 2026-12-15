@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import List
 
-EVIDENCE_LEVELS = ("VERIFIED", "INFERRED", "UNKNOWN", "BLOCKED")
+EVIDENCE_LEVELS = ("VERIFIED", "INFERRED", "UNKNOWN", "BLOCKED", "CONTRADICTED")
 
 
 @dataclass

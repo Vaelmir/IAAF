@@ -11,6 +11,7 @@ class Hypothesis:
     statement: str
     predicted_direction: str  # "higher" or "lower"
     predicted_delta: float
+    falsifier: str = ""  # condition under which this hypothesis is refuted
 
     def to_dict(self) -> dict:
         return {
@@ -18,4 +19,5 @@ class Hypothesis:
             "statement": self.statement,
             "predicted_direction": self.predicted_direction,
             "predicted_delta": self.predicted_delta,
+            "falsifier": self.falsifier,
         }
