@@ -625,6 +625,128 @@ def cmd_capsule_inspect(args) -> int:
     return EXIT_OK
 
 
+def cmd_witness_register(args) -> int:
+    """Register a witness identity and print its witness_id."""
+    from iaaf.witness.attestation import build_identity
+
+    capabilities = [c.strip() for c in args.capabilities.split(",") if c.strip()]
+    limitations = [l.strip() for l in args.limitations.split(",") if l.strip()]
+    trust_roots = [t.strip() for t in args.trust_roots.split(",") if t.strip()]
+
+    identity = build_identity(
+        witness_type=args.witness_type,
+        trust_domain=args.trust_domain,
+        public_key_b64=args.public_key,
+        trust_roots=trust_roots,
+        capabilities=capabilities,
+        limitations=limitations,
+    )
+
+    print(json.dumps(identity.to_dict(), indent=2, sort_keys=True))
+    print(f"\nWitness ID: {identity.witness_id}", file=sys.stderr)
+    return EXIT_OK
+
+
+def cmd_witness_attest(args) -> int:
+    """Build and sign a witness attestation (no observations recorded yet)."""
+    from datetime import datetime, timezone
+
+    import base64
+
+    from iaaf.witness.attestation import build_identity, sign_attestation
+    from iaaf.witness.models import WitnessAttestation
+
+    # Decode private seed
+    private_seed_raw = args.private_seed.strip()
+    if len(private_seed_raw) == 44:
+        private_seed = base64.b64decode(private_seed_raw)
+    else:
+        private_seed = bytes.fromhex(private_seed_raw)
+
+    # Build a minimal identity for signing
+    identity = build_identity(
+        witness_type="host_os",
+        trust_domain="iaaf-default",
+        public_key_b64="",  # filled from verifier side
+        capabilities=[],
+        limitations=[],
+        registered_at=datetime.now(timezone.utc).isoformat(),
+    )
+    identity.witness_id = args.witness_id
+
+    attestation = WitnessAttestation(
+        experiment_id=args.experiment_id,
+        witness_id=args.witness_id,
+        observations=[],
+        observation_completeness=args.completeness,
+        tamper_evidence="",
+        isolated_from_experimenter=args.isolated,
+        trust_domain="iaaf-default",
+        issued_at=datetime.now(timezone.utc).isoformat(),
+    )
+
+    sign_attestation(attestation, private_seed, args.key_id)
+
+    out_path = Path(args.output)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    out_path.write_text(json.dumps(attestation.to_dict(), indent=2, sort_keys=True))
+
+    print(f"Witness attestation: {out_path}")
+    print(f"  Experiment:  {attestation.experiment_id}")
+    print(f"  Witness:     {attestation.witness_id}")
+    print(f"  Key ID:      {attestation.key_id}")
+    print(f"  Isolated:    {attestation.isolated_from_experimenter}")
+    print(f"  Completeness: {attestation.observation_completeness}")
+    return EXIT_OK
+
+
+def cmd_witness_verify(args) -> int:
+    """Verify a witness attestation signature against a public key."""
+    import base64
+
+    from iaaf.witness.attestation import verify_attestation
+    from iaaf.witness.models import WitnessAttestation
+
+    att_path = Path(args.attestation)
+    if not att_path.exists():
+        print(f"error: attestation not found: {att_path}", file=sys.stderr)
+        return 1
+
+    try:
+        att_dict = json.loads(att_path.read_text(encoding="utf-8"))
+    except (json.JSONDecodeError, OSError) as e:
+        print(f"error: invalid attestation JSON: {e}", file=sys.stderr)
+        return 1
+
+    att = WitnessAttestation(
+        schema=att_dict.get("schema", "iaaf.witness_attestation.v1"),
+        experiment_id=att_dict.get("experiment_id", ""),
+        witness_id=att_dict.get("witness_id", ""),
+        observations=att_dict.get("observations", []),
+        observation_completeness=att_dict.get("observation_completeness", 1.0),
+        tamper_evidence=att_dict.get("tamper_evidence", ""),
+        isolated_from_experimenter=att_dict.get("isolated_from_experimenter", False),
+        trust_domain=att_dict.get("trust_domain", ""),
+        issued_at=att_dict.get("issued_at", ""),
+        signature=att_dict.get("signature", ""),
+        key_id=att_dict.get("key_id", ""),
+    )
+
+    public_key_raw = args.public_key.strip()
+    if len(public_key_raw) == 44:
+        public_key = base64.b64decode(public_key_raw)
+    else:
+        public_key = bytes.fromhex(public_key_raw)
+
+    ok = verify_attestation(att, public_key)
+    print(f"Witness attestation signature: {'VALID' if ok else 'INVALID'}")
+    print(f"  Experiment:  {att.experiment_id}")
+    print(f"  Witness:     {att.witness_id}")
+    print(f"  Key ID:      {att.key_id}")
+    print(f"  Isolated:    {att.isolated_from_experimenter}")
+    return EXIT_OK if ok else 1
+
+
 # ---- Argument parser ----------------------------------------------------
 
 def build_parser() -> argparse.ArgumentParser:
@@ -716,6 +838,34 @@ def build_parser() -> argparse.ArgumentParser:
     cap_inspect = cap_sub.add_parser("inspect", help="inspect capsule contents")
     cap_inspect.add_argument("capsule", help="path to .iaaf capsule file")
     cap_inspect.set_defaults(func=cmd_capsule_inspect)
+
+    # ---- Witness subcommands ----
+    wit = sub.add_parser("witness", help="Independent Execution Witness operations")
+    wit_sub = wit.add_subparsers(dest="witness_cmd", required=True)
+
+    wit_register = wit_sub.add_parser("register", help="register a witness identity")
+    wit_register.add_argument("witness_type", choices=["host_os", "hypervisor", "network_proxy", "external_attestation_service"])
+    wit_register.add_argument("trust_domain", help="trust domain this witness belongs to")
+    wit_register.add_argument("--public-key", required=True, help="Ed25519 public key (base64 or hex)")
+    wit_register.add_argument("--trust-roots", default="", help="comma-separated key IDs that vouch for this witness")
+    wit_register.add_argument("--capabilities", default="process_lifecycle,file_access,network_activity,resource_limits,artifact_production", help="comma-separated capabilities")
+    wit_register.add_argument("--limitations", default="", help="comma-separated limitations")
+    wit_register.set_defaults(func=cmd_witness_register)
+
+    wit_attest = wit_sub.add_parser("attest", help="build and sign a witness attestation")
+    wit_attest.add_argument("experiment_id", help="experiment identity this attestation is bound to")
+    wit_attest.add_argument("witness_id", help="identity of the witness")
+    wit_attest.add_argument("--private-seed", required=True, help="Ed25519 private seed (hex or base64)")
+    wit_attest.add_argument("--key-id", default="witness-key-001", help="signer key identifier")
+    wit_attest.add_argument("--isolated", action="store_true", help="witness is outside the experimenter's control boundary")
+    wit_attest.add_argument("--completeness", type=float, default=1.0, help="observation completeness 0.0-1.0")
+    wit_attest.add_argument("--output", "-o", default="witness_attestation.json", help="output attestation path")
+    wit_attest.set_defaults(func=cmd_witness_attest)
+
+    wit_verify = wit_sub.add_parser("verify", help="verify a witness attestation signature")
+    wit_verify.add_argument("attestation", help="path to witness attestation JSON")
+    wit_verify.add_argument("--public-key", required=True, help="witness Ed25519 public key (base64 or hex)")
+    wit_verify.set_defaults(func=cmd_witness_verify)
 
     return p
 

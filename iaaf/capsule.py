@@ -82,6 +82,7 @@ _EVIDENCE_SCHEMA_BY_TYPE = {
     "source_provenance": "iaaf.source.v1",
     "evaluator_attestation": "iaaf.evaluator.v1",
     "artifact_manifest": "iaaf.artifact.v1",
+    "witness_attestation": "iaaf.witness_attestation.v1",
 }
 _EVIDENCE_SCHEMAS = set(_EVIDENCE_SCHEMA_BY_TYPE.values())
 _EVIDENCE_FIELDS = {
@@ -89,6 +90,7 @@ _EVIDENCE_FIELDS = {
     "iaaf.execution.v1": ("experiment_id", "evaluator_id", "runtime", "cwd", "files", "env_allowlist", "external", "sandbox_backend", "sandbox_config_hash", "issued_at"),
     "iaaf.source.v1": ("experiment_id", "base_commit", "experiment_commit", "diff_hash", "modified_files", "protected_files_untouched", "target_content_hash", "evaluator_content_hash", "recorded_at"),
     "iaaf.evaluator.v1": ("experiment_id", "evaluator_id", "metric_name", "metric_value", "metric_domain", "domain_valid", "finite", "non_saturated", "seeds", "seed_results", "gain_directional", "statistical_floor", "accepted", "nonce", "timestamp_utc", "signature", "key_id"),
+    "iaaf.witness_attestation.v1": ("experiment_id", "witness_id", "observations", "observation_completeness", "tamper_evidence", "isolated_from_experimenter", "trust_domain", "issued_at", "signature", "key_id"),
 }
 _SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 _TIMESTAMP_RE = re.compile(

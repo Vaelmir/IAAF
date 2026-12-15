@@ -6,9 +6,15 @@
 - `iaaf capsule seal` CLI command: seals an Evidence Capsule into an immutable, signed `.iaaf` archive with a sealed-capsule disclaimer emphasizing offline verification and claim-specific assurance.
 - `falsifier` field on `Hypothesis` (`iaaf/context/hypothesis.py`): records the condition under which a hypothesis is refuted, per Protocol Spec §1.5.
 - `CONTRADICTED` evidence level added to `ICMContext.EVIDENCE_LEVELS` (`iaaf/context/icm.py`), matching the five-level assurance taxonomy (VERIFIED/INFERRED/UNKNOWN/BLOCKED/CONTRADICTED).
+- Independent Execution Witness module (`iaaf/witness/`): `Observation`, `ObservationSource`, `ObservationType`, `WitnessIdentity`, `WitnessAttestation` data models implementing IAAF_WITNESS_SCHEMA.json; `ObservationCollector` with hash-chained tamper evidence; `SandboxObserver` converting sandbox lifecycle/file/network/resource/artifact events into observations; Ed25519 signing/verification of witness attestations; ranked observation source hierarchy (guest_telemetry < host_observed < witness_observed < external_attestation).
+- `iaaf witness register` CLI: register a witness identity and compute its witness_id.
+- `iaaf witness attest` CLI: build and sign a witness attestation bound to an experiment.
+- `iaaf witness verify` CLI: verify a witness attestation signature against a public key.
+- Orchestrator integration: `Config.witness` field; `_observe_with_witness()` records witness observations during each round and emits `witness_attestation` events.
+- Capsule schema support: `witness_attestation` evidence type (`iaaf.witness_attestation.v1`) added to `_EVIDENCE_SCHEMA_BY_TYPE` and `_EVIDENCE_FIELDS`.
 
 ### Testing
-- 91 capsule + CLI tests pass (87 capsule, 4 CLI).
+- 125 tests pass (20 witness, 87 capsule, 4 CLI, 14 orchestrator).
 
 ## v0.1.9-alpha (released)
 
