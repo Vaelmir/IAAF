@@ -6,7 +6,7 @@ IAAF is an experimental framework and command-line toolkit for running bounded a
 
 It connects an experiment to a configured agent/provider, a target workspace, and an evaluator. The orchestration layer manages experiment rounds, policy and budget checks, worktrees, event records, and artifact-integrity checks. Separately, the Evidence Capsule workflow packages claims and evidence into a signed archive that another person can inspect and verify offline.
 
-> **Current release:** [v0.1.9-alpha](https://github.com/Vaelmir/IAAF/releases/tag/v0.1.9-alpha)  
+> **Current release:** [v0.1.10-alpha](https://github.com/Vaelmir/IAAF/releases/tag/v0.1.10-alpha)  
 > **Maturity:** Alpha / research prototype. Do not treat IAAF as a production security boundary or trusted certification service.
 
 ## What IAAF provides
@@ -63,27 +63,23 @@ On Linux or macOS, activate the environment with:
 source .venv/bin/activate
 ```
 
-### Create and verify the demo capsule
+### Create and verify a capsule
 
-Run these commands from the repository root:
+There is no bundled demo experiment in the repository. Use your own experiment directory (must contain `experiment.json`):
 
 ```powershell
-# Create a signed capsule from the bundled example experiment
-python -m iaaf.cli capsule create demo/example-experiment -o demo/example.iaaf
+# Seal a signed capsule from an experiment directory
+python -m iaaf.cli capsule seal path/to/experiment -o experiment.iaaf
 
-# Verify it offline using the separately supplied demo trust policy
-python -m iaaf.cli capsule verify demo/example.iaaf --trust-policy demo/trust-policy.json
+# Verify it offline using a separately supplied trust policy
+python -m iaaf.cli capsule verify experiment.iaaf --trust-policy path/to/trust-policy.json
 
 # Inspect the capsule structure and contents
-python -m iaaf.cli capsule inspect demo/example.iaaf
+python -m iaaf.cli capsule inspect experiment.iaaf
 
 # Request machine-readable verification output
-python -m iaaf.cli capsule verify demo/example.iaaf -p demo/trust-policy.json --format json
+python -m iaaf.cli capsule verify experiment.iaaf -p path/to/trust-policy.json --format json
 ```
-
-The example uses demonstration signing material and a demonstration trust policy. It is intentionally suitable for learning and tests only. **Do not use the demo key or demo trust policy as a production trust root.** For real use, create and protect your own signing key and distribute the corresponding trusted public key through a channel independent of the capsule.
-
-A normal demo report can have an overall status of `UNKNOWN`. That is expected: IAAF can validate the capsule's structure, signature, and declared artifact hashes without independently observing the execution, evaluator, or measurement process.
 
 ## Using the experiment CLI
 
@@ -122,6 +118,39 @@ python -m iaaf.cli verify --repo path/to/workspace --eval eval.py --target targe
 The `iaaf verify` command checks the experiment workspace's evaluator-bundle integrity. It is distinct from `iaaf capsule verify`, which verifies a packaged Evidence Capsule against a trust policy.
 
 For the complete command surface and available options, use `python -m iaaf.cli --help` and the relevant subcommand's `--help`.
+
+### Promotion gate
+
+The `iaaf promotion` commands implement the human-in-the-loop approval gate. No change reaches trunk without a verified capsule plus owner-token approval:
+
+```powershell
+# Create a pending promotion record for a verified capsule
+python -m iaaf.cli promotion create <capsule_id> <experiment_id> --created-by operator
+
+# Approve a pending promotion (requires owner token)
+python -m iaaf.cli promotion approve <promotion_id> --owner-token <token> --reason "approved"
+
+# Reject a pending promotion (requires owner token)
+python -m iaaf.cli promotion reject <promotion_id> --owner-token <token> --reason "rejected"
+
+# List promotion records
+python -m iaaf.cli promotion list [--pending]
+
+# Show budget snapshot from the live ledger
+python -m iaaf.cli promotion budget
+```
+
+### Cross-backend replication
+
+The `iaaf replication` commands replay candidate code across configured backends to check for agreement:
+
+```powershell
+# Run cross-backend replication of a candidate
+python -m iaaf.cli replication run <experiment_id> --candidate "print('metric: 2.0')" --backends host_subprocess
+
+# Verify a replication record structure
+python -m iaaf.cli replication verify replication_record.json
+```
 
 ## Understanding assurance results
 
@@ -183,7 +212,7 @@ Some live Sandbox tests require an appropriately configured Windows host and sho
 | `iaaf/verification/` | Artifact integrity, manifests, statistics, and guardrails |
 | `iaaf/anchor/` | Audit-anchor interfaces and receipts |
 | `iaaf/vm/` | Exchange handling and Windows Sandbox integration |
-| `demo/` | Demonstration experiment and demo trust policy |
+| `demo/` | (not present in repo — use your own experiment directory for capsule demos) |
 | `tests/` | Unit and integration tests |
 
 ## Technical documentation
